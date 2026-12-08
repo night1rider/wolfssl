@@ -33,6 +33,9 @@
 #include <wolfssl/wolfcrypt/types.h>
 #include <wolfssl/wolfcrypt/cryptocb.h>
 #include <wolfssl/wolfcrypt/error-crypt.h>
+#if defined(HAVE_ECC) && defined(WOLFSSL_S32K3_ECC)
+    #include <wolfssl/wolfcrypt/ecc.h>
+#endif
 
 /* HSE HAL visibility: internal (WC_HSE_LOCAL) by default; define
  * WC_HSE_PUBLIC (or WOLFSSL_S32K3_HSE_PUBLIC) to export publicly. */
@@ -559,6 +562,11 @@ typedef enum {
 
 #define WC_HSE_AUTH_CIPHER_MODE_GCM        HSE_AUTH_CIPHER_MODE_GCM
 #define WC_HSE_KEY_TYPE_AES                HSE_KEY_TYPE_AES
+#define WC_HSE_SIGN_ECDSA                  HSE_SIGN_ECDSA
+#define WC_HSE_EC_SEC_SECP256R1            HSE_EC_SEC_SECP256R1
+#define WC_HSE_EC_SEC_SECP521R1            HSE_EC_SEC_SECP521R1
+#define WC_HSE_KEY_GEN_ECC_KEY_PAIR        HSE_KEY_GEN_ECC_KEY_PAIR
+#define WC_HSE_KEY_FORMAT_ECC_PUB_RAW      HSE_KEY_FORMAT_ECC_PUB_RAW
 #define WC_HSE_CIPHER_DIR_ENCRYPT          HSE_CIPHER_DIR_ENCRYPT
 #define WC_HSE_CIPHER_DIR_DECRYPT          HSE_CIPHER_DIR_DECRYPT
 #define WC_HSE_CIPHER_ALGO_AES             HSE_CIPHER_ALGO_AES
@@ -636,6 +644,8 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
 #define WC_HSE_KEY_HANDLE(catalog, group, slot) \
     (((uint32_t)(catalog) << 16) | ((uint32_t)(group) << 8) | \
      ((uint32_t)(slot)))
+#define WC_HSE_KEY_HANDLE_CATALOG(handle) \
+    (((uint32_t)(handle) >> 16) & 0xFFU)
 
 #ifdef WOLFSSL_S32K3_SHE
     #define WC_HSE_NVM_SHE_GROUPS   5
@@ -654,6 +664,53 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
 #endif
 #ifndef WC_HSE_RAM_AES_256_KEY_SLOT
     #define WC_HSE_RAM_AES_256_KEY_SLOT         0
+#endif
+
+#ifndef WC_HSE_RAM_ECC_PAIR_P256_CATALOG
+    #define WC_HSE_RAM_ECC_PAIR_P256_CATALOG    HSE_KEY_CATALOG_ID_RAM
+#endif
+#ifndef WC_HSE_RAM_ECC_PAIR_P256_GROUP
+    #define WC_HSE_RAM_ECC_PAIR_P256_GROUP      (1 + WC_HSE_RAM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_RAM_ECC_PAIR_P256_SLOT
+    #define WC_HSE_RAM_ECC_PAIR_P256_SLOT       0
+#endif
+
+#ifndef WC_HSE_RAM_ECC_PUB_P256_CATALOG
+    #define WC_HSE_RAM_ECC_PUB_P256_CATALOG     HSE_KEY_CATALOG_ID_RAM
+#endif
+#ifndef WC_HSE_RAM_ECC_PUB_P256_GROUP
+    #define WC_HSE_RAM_ECC_PUB_P256_GROUP       (2 + WC_HSE_RAM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_RAM_ECC_PUB_P256_SLOT
+    #define WC_HSE_RAM_ECC_PUB_P256_SLOT        0
+#endif
+
+#ifndef WC_HSE_RAM_ECC_PAIR_P521_CATALOG
+    #define WC_HSE_RAM_ECC_PAIR_P521_CATALOG    HSE_KEY_CATALOG_ID_RAM
+#endif
+#ifndef WC_HSE_RAM_ECC_PAIR_P521_GROUP
+    #define WC_HSE_RAM_ECC_PAIR_P521_GROUP      (3 + WC_HSE_RAM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_RAM_ECC_PAIR_P521_SLOT
+    #define WC_HSE_RAM_ECC_PAIR_P521_SLOT       0
+#endif
+
+#ifndef WC_HSE_RAM_ECC_PUB_P521_CATALOG
+    #define WC_HSE_RAM_ECC_PUB_P521_CATALOG     HSE_KEY_CATALOG_ID_RAM
+#endif
+#ifndef WC_HSE_RAM_ECC_PUB_P521_GROUP
+    #define WC_HSE_RAM_ECC_PUB_P521_GROUP       (4 + WC_HSE_RAM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_RAM_ECC_PUB_P521_SLOT
+    #define WC_HSE_RAM_ECC_PUB_P521_SLOT        0
+#endif
+
+#ifndef WC_HSE_RAM_SHARED_SECRET_P256_GROUP
+    #define WC_HSE_RAM_SHARED_SECRET_P256_GROUP (7 + WC_HSE_RAM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_RAM_SHARED_SECRET_P521_GROUP
+    #define WC_HSE_RAM_SHARED_SECRET_P521_GROUP (8 + WC_HSE_RAM_SHE_GROUPS)
 #endif
 
 /* Default RAM AES-128 key group (follows TEST_CATALOG_COMPACT; override via
@@ -1216,7 +1273,8 @@ WC_HSE_API uint32_t wc_HSE_ImportStreamContext_native_ex(
 /* =============================================================================
  *  Key Management & SYMMETRIC (AES-CBC / ECB / GCM / AEAD) HAL
  * ===========================================================================*/
-#if (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)) && \
+#if (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC) || \
+     defined(WOLFSSL_S32K3_ECC)) && \
     (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
 /* Erase a key slot or query its bit length. _ex takes a caller-owned
  * (muInstance, requestedCh) and heap hint; default wrappers acquire on MU0
@@ -1230,6 +1288,10 @@ WC_HSE_API uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance,
                                            uint16_t* pKeyBitLen, void* heap);
 WC_HSE_API uint32_t wc_HSE_GetKeyBitLen(uint32_t keyHandle,
                                         uint16_t* pKeyBitLen);
+#endif /* (AES || CMAC || ECC) && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
+
+#if (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
 
 /* Import a 16/24/32B AES key (pre-erases RAM slots only; non-timeout pre-erase
  * errors ignored). Returns OK, INVALID_PARAM, TIMEOUT, or HSE service response
@@ -1835,6 +1897,179 @@ WC_HSE_API uint32_t wc_HSE_FastCmac_native(wc_HSE_Context_t* hseCtx,
 #endif
 #endif /* WC_HSE_ZERO_COPY_ENABLED */
 #endif /* WOLFSSL_S32K3_CMAC && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
+
+/* =============================================================================
+ *  ASYMMETRIC - ECC / ECDSA / ECDH HAL
+ * ===========================================================================*/
+#if defined(HAVE_ECC) && defined(WOLFSSL_S32K3_ECC) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
+/* Import NIST P-256 or P-521 ECC public key or keypair into hseCtx's slot
+ * without host-side on-curve validation (CryptoCB SetKey validates public keys
+ * with wc_ecc_check_key()). LoadEccKeyPair derives key->pubkey in SW when
+ * key->pubkey is zero and clears key->ku under WOLFSSL_ECC_BLIND_K. _ex takes
+ * caller-owned (muInstance, requestedCh); wrappers acquire on MU0 and return
+ * GENERAL_ERROR if uninitialized or (uint32_t)acqRet on acquire failure.
+ * Returns OK, INVALID_PARAM, NOT_SUPPORTED, TIMEOUT, or HSE srv response. */
+WC_HSE_API uint32_t wc_HSE_LoadEccPublicKey_ex(wc_HSE_Context_t* hseCtx,
+                                               uint8_t muInstance,
+                                               int8_t requestedCh,
+                                               ecc_key* key, uint16_t keyFlags,
+                                               void* heap);
+WC_HSE_API uint32_t wc_HSE_LoadEccPublicKey(wc_HSE_Context_t* hseCtx,
+                                            ecc_key* key, uint16_t keyFlags);
+WC_HSE_API uint32_t wc_HSE_LoadEccKeyPair_ex(wc_HSE_Context_t* hseCtx,
+                                             uint8_t muInstance,
+                                             int8_t requestedCh, ecc_key* key,
+                                             uint16_t keyFlags, void* heap);
+WC_HSE_API uint32_t wc_HSE_LoadEccKeyPair(wc_HSE_Context_t* hseCtx,
+                                          ecc_key* key, uint16_t keyFlags);
+/* One-pass ECDSA sign/verify on pre-hashed digest (hashLen in {20,28,32,48,64}
+ * unconditionally; returns (uint32_t)CRYPTOCB_UNAVAILABLE for other lengths).
+ * Key material and curve come from hseCtx's HSE slot via GET_KEY_INFO (both
+ * bit length and eccCurveId must match NIST P-256 or P-521); key is required
+ * non-NULL and, when key->dp != NULL, key->dp->size must match the slot's
+ * coordinate byte size. sig is canonical DER unless NO_ASN (raw R||S).
+ * EccSign treats *sigLen as buffer capacity on input and actual encoded length
+ * on output, returning (uint32_t)BUFFER_E if too small (under NO_ASN *sigLen
+ * is updated to required 2*keyByteSize; under DER *sigLen is left unchanged,
+ * size with wc_ecc_sig_size_calc()). EccVerify always sets
+ * *result=0 on entry (when non-NULL), returns OK with *result=1 on valid
+ * signature, and returns WC_HSE_SRV_RSP_VERIFY_FAILED with *result=0 on
+ * invalid signature (matching AES-GCM decrypt). Returns OK, VERIFY_FAILED,
+ * INVALID_PARAM (NULL/size/GET_KEY_INFO/non-canonical DER), NOT_SUPPORTED,
+ * (uint32_t)BUFFER_E, (uint32_t)CRYPTOCB_UNAVAILABLE, TIMEOUT, or HSE srv rsp;
+ * wrappers acquire on MU0 and return GENERAL_ERROR if uninitialized or
+ * (uint32_t)acqRet on acquire failure. */
+WC_HSE_API uint32_t wc_HSE_EccVerify_ex(wc_HSE_Context_t* hseCtx,
+                                        uint8_t muInstance, int8_t requestedCh,
+                                        ecc_key* key, const uint8_t *sig,
+                                        uint32_t sigLen, const uint8_t *hash,
+                                        uint32_t hashLen, int *result,
+                                        void* heap);
+WC_HSE_API uint32_t wc_HSE_EccVerify(wc_HSE_Context_t* hseCtx, ecc_key* key,
+                                     const uint8_t *sig, uint32_t sigLen,
+                                     const uint8_t *hash, uint32_t hashLen,
+                                     int *result);
+WC_HSE_API uint32_t wc_HSE_EccSign_ex(wc_HSE_Context_t* hseCtx,
+                                      uint8_t muInstance, int8_t requestedCh,
+                                      ecc_key* key, const uint8_t *hash,
+                                      uint32_t hashLen, uint8_t *sig,
+                                      uint32_t *sigLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_EccSign(wc_HSE_Context_t* hseCtx, ecc_key* key,
+                                   const uint8_t *hash, uint32_t hashLen,
+                                   uint8_t *sig, uint32_t *sigLen);
+#ifdef WC_RETURN_ECDH_HSE_KEY_HANDLE
+/* Compute ECDH shared secret into an HSE RAM shared-secret slot. Caller
+ * passes *pSharedSecretLen == sizeof(wc_hseKeyHandle_t) with target RAM
+ * wc_hseKeyHandle_t in the first 4 bytes of pSharedSecret; secret stays in
+ * HSE. Wrappers acquire on MU0. Returns OK, INVALID_PARAM, TIMEOUT, HSE srv
+ * rsp, or wrapper GENERAL_ERROR / (uint32_t)acqRet. */
+WC_HSE_API uint32_t wc_HSE_EccSharedSecret_ex(wc_HSE_Context_t* hseCtxPriv,
+                                              uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              wc_HSE_Context_t* hseCtxPub,
+                                              uint8_t *pSharedSecret,
+                                              uint32_t *pSharedSecretLen,
+                                              void* heap);
+WC_HSE_API uint32_t wc_HSE_EccSharedSecret(wc_HSE_Context_t* hseCtxPriv,
+                                           wc_HSE_Context_t* hseCtxPub,
+                                           uint8_t *pSharedSecret,
+                                           uint32_t *pSharedSecretLen);
+#endif
+/* Generate P-256/P-521 keypair in hseCtx's slot, or export its public key
+ * into wolfCrypt ecc_key (sets key->dp, pubkey, and type = ECC_PUBLICKEY).
+ * Wrappers acquire on MU0. Returns OK, INVALID_PARAM, NOT_SUPPORTED, TIMEOUT,
+ * HSE srv rsp, or wrapper GENERAL_ERROR / (uint32_t)acqRet. */
+WC_HSE_API uint32_t wc_HSE_GenerateEccKeyPair_ex(wc_HSE_Context_t* hseCtx,
+                                                 uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 int wolfCurveId,
+                                                 uint16_t keyFlags, void* heap);
+WC_HSE_API uint32_t wc_HSE_GenerateEccKeyPair(wc_HSE_Context_t* hseCtx,
+                                              int wolfCurveId,
+                                              uint16_t keyFlags);
+WC_HSE_API uint32_t wc_HSE_ExportEccPublicKey_ex(wc_HSE_Context_t* hseCtx,
+                                                 uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 ecc_key* key, void* heap);
+WC_HSE_API uint32_t wc_HSE_ExportEccPublicKey(wc_HSE_Context_t* hseCtx,
+                                              ecc_key* key);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+/* Zero-copy native ECC HAL (P-256/P-521): caller buffers must be DMA-reachable
+ * and remain HSE-owned after TIMEOUT until reclaimed; LoadEcc*_native does not
+ * perform host-side on-curve checks. Under MT with D-cache active
+ * (WC_HSE_STRICT_CACHE_ALIGN), BOTH address AND length of every caller buffer
+ * must be 32-byte aligned, so P-521 coordinates (66/132B) and 20/28/48B
+ * digests return INVALID_PARAM (use non-native bounce HAL or ST/no-cache).
+ * ExportEccPublicKey_native treats *pPubKeyLen as capacity in and length out.
+ * EccSign_native/EccVerify_native do not query the slot, so curveByteSize must
+ * match the slot's coordinate size; Sign requires *pSigRLen & *pSigSLen >=
+ * curveByteSize (updated on output); Verify requires == curveByteSize, sets
+ * *result=0 on entry (when non-NULL), and returns OK with *result=1 on match
+ * or VERIFY_FAILED with *result=0 on invalid signature. Wrappers acquire on
+ * MU0. Returns OK, VERIFY_FAILED, INVALID_PARAM, NOT_SUPPORTED,
+ * (uint32_t)CRYPTOCB_UNAVAILABLE, TIMEOUT, HSE srv rsp, or wrapper
+ * GENERAL_ERROR / (uint32_t)acqRet. */
+WC_HSE_API uint32_t wc_HSE_ExportEccPublicKey_native_ex(
+    wc_HSE_Context_t* hseCtx, uint8_t muInstance, int8_t requestedCh,
+    uint8_t* pPubKey, uint32_t* pPubKeyLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_ExportEccPublicKey_native(wc_HSE_Context_t* hseCtx,
+                                                     uint8_t* pPubKey,
+                                                     uint32_t* pPubKeyLen);
+WC_HSE_API uint32_t wc_HSE_LoadEccPublicKey_native_ex(
+    wc_HSE_Context_t* hseCtx, uint8_t muInstance, int8_t requestedCh,
+    const uint8_t* pPubKey, uint32_t pubKeyLen, uint16_t keyFlags,
+    int wolfCurveId, void* heap);
+WC_HSE_API uint32_t wc_HSE_LoadEccPublicKey_native(wc_HSE_Context_t* hseCtx,
+                                                   const uint8_t* pPubKey,
+                                                   uint32_t pubKeyLen,
+                                                   uint16_t keyFlags,
+                                                   int wolfCurveId);
+WC_HSE_API uint32_t wc_HSE_LoadEccKeyPair_native_ex(
+    wc_HSE_Context_t* hseCtx, uint8_t muInstance, int8_t requestedCh,
+    const uint8_t* pPubKey, uint32_t pubKeyLen, const uint8_t* pPrivKey,
+    uint32_t privKeyLen, uint16_t keyFlags, int wolfCurveId, void* heap);
+WC_HSE_API uint32_t wc_HSE_LoadEccKeyPair_native(wc_HSE_Context_t* hseCtx,
+                                                 const uint8_t* pPubKey,
+                                                 uint32_t pubKeyLen,
+                                                 const uint8_t* pPrivKey,
+                                                 uint32_t privKeyLen,
+                                                 uint16_t keyFlags,
+                                                 int wolfCurveId);
+WC_HSE_API uint32_t wc_HSE_EccSign_native_ex(wc_HSE_Context_t* hseCtx,
+                                             uint8_t muInstance,
+                                             int8_t requestedCh,
+                                             uint32_t curveByteSize,
+                                             const uint8_t *hash,
+                                             uint32_t hashLen, uint8_t *pSigR,
+                                             uint32_t *pSigRLen, uint8_t *pSigS,
+                                             uint32_t *pSigSLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_EccSign_native(wc_HSE_Context_t* hseCtx,
+                                          uint32_t curveByteSize,
+                                          const uint8_t *hash, uint32_t hashLen,
+                                          uint8_t *pSigR, uint32_t *pSigRLen,
+                                          uint8_t *pSigS, uint32_t *pSigSLen);
+WC_HSE_API uint32_t wc_HSE_EccVerify_native_ex(wc_HSE_Context_t* hseCtx,
+                                               uint8_t muInstance,
+                                               int8_t requestedCh,
+                                               uint32_t curveByteSize,
+                                               const uint8_t *hash,
+                                               uint32_t hashLen,
+                                               const uint8_t *pSigR,
+                                               uint32_t *pSigRLen,
+                                               const uint8_t *pSigS,
+                                               uint32_t *pSigSLen, int *result,
+                                               void* heap);
+WC_HSE_API uint32_t wc_HSE_EccVerify_native(wc_HSE_Context_t* hseCtx,
+                                            uint32_t curveByteSize,
+                                            const uint8_t *hash,
+                                            uint32_t hashLen,
+                                            const uint8_t *pSigR,
+                                            uint32_t *pSigRLen,
+                                            const uint8_t *pSigS,
+                                            uint32_t *pSigSLen, int *result);
+#endif /* WC_HSE_ZERO_COPY_ENABLED */
+#endif /* HAVE_ECC && WOLFSSL_S32K3_ECC && (BUILDING_WOLFSSL || WC_HSE_PUB) */
 
 #ifdef __cplusplus
 }

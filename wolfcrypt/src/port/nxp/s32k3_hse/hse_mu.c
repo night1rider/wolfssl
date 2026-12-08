@@ -28,7 +28,6 @@
 
 #include <wolfssl/wolfcrypt/memory.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_port.h>
-
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_port.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 
@@ -1353,7 +1352,8 @@ uint32_t wc_HSE_ImportStreamContext(uint8_t streamId,
 }
 #endif /* WOLFSSL_S32K3_SHA || WOLFSSL_S32K3_CMAC */
 
-#if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)
+#if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC) || \
+    defined(WOLFSSL_S32K3_ECC)
 /* =============================================================================
  *  Key Management Helpers
  * ===========================================================================*/
@@ -1418,9 +1418,11 @@ uint32_t wc_HSE_EraseKey(uint32_t keyHandle)
     return ret;
 }
 
-uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance, int8_t requestedCh,
-                                uint32_t keyHandle, uint16_t* pKeyBitLen,
-                                void* heap)
+WC_HSE_LOCAL uint32_t wc_HSE_GetKeyInfo_ex(uint8_t muInstance,
+                                           int8_t requestedCh,
+                                           uint32_t keyHandle,
+                                           wc_hseKeyInfo_t* pKeyInfo,
+                                           void* heap)
 {
     volatile wc_hseSrvDescriptor_t *srvDesc;
     uint8_t *hseBuf;
@@ -1430,10 +1432,6 @@ uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance, int8_t requestedCh,
     uint32_t segSizes[1];
     const uint8_t *segSrcs[1];
     uint8_t *segPtrs[1];
-
-    if (pKeyBitLen == NULL) {
-        return WC_HSE_SRV_RSP_INVALID_PARAM;
-    }
 
     segSizes[0] = (uint32_t)sizeof(wc_hseKeyInfo_t);
     segSrcs[0]  = NULL;
@@ -1470,9 +1468,27 @@ uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance, int8_t requestedCh,
     }
 
     WC_HSE_CACHE_INVALIDATE(hseBuf, segSizes[0]);
-    *pKeyBitLen = keyInfoBuf->keyBitLen;
+    *pKeyInfo = *keyInfoBuf;
     wc_HSE_Cleanup_ex(srvDesc, heap);
     WC_HSE_BUFFER_CLEANUP_EX(hseBuf, segSizes[0], heap);
+    return response;
+}
+
+uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance, int8_t requestedCh,
+                                uint32_t keyHandle, uint16_t* pKeyBitLen,
+                                void* heap)
+{
+    wc_hseKeyInfo_t keyInfo;
+    uint32_t        response;
+
+    if (pKeyBitLen == NULL) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+    response = wc_HSE_GetKeyInfo_ex(muInstance, requestedCh, keyHandle,
+                                    &keyInfo, heap);
+    if (response == WC_HSE_SRV_RSP_OK) {
+        *pKeyBitLen = keyInfo.keyBitLen;
+    }
     return response;
 }
 
@@ -1495,6 +1511,35 @@ uint32_t wc_HSE_GetKeyBitLen(uint32_t keyHandle, uint16_t* pKeyBitLen)
     wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
     return ret;
 }
-#endif /* WOLFSSL_S32K3_AES || WOLFSSL_S32K3_CMAC */
+#endif /* WOLFSSL_S32K3_AES || WOLFSSL_S32K3_CMAC || WOLFSSL_S32K3_ECC */
+
+#if defined(WOLFSSL_S32K3_ECC) || defined(WOLFSSL_S32K3_RSA)
+WC_HSE_LOCAL int wc_HSE_HashLenToAlgo(word32 hashLen, uint8_t* hseAlgo)
+{
+    /* HSE signs/verifies pre-hashed digests (bInputIsHashed=1), so all five
+     * FIPS 180-4 digest lengths are supported regardless of SW SHA options. */
+    switch (hashLen) {
+        case 20U: /* SHA-1 */
+            *hseAlgo = WC_HSE_HASH_ALGO_SHA_1;
+            break;
+        case 28U: /* SHA-224 */
+            *hseAlgo = WC_HSE_HASH_ALGO_SHA2_224;
+            break;
+        case 32U: /* SHA-256 */
+            *hseAlgo = WC_HSE_HASH_ALGO_SHA2_256;
+            break;
+        case 48U: /* SHA-384 */
+            *hseAlgo = WC_HSE_HASH_ALGO_SHA2_384;
+            break;
+        case 64U: /* SHA-512 */
+            *hseAlgo = WC_HSE_HASH_ALGO_SHA2_512;
+            break;
+        default:
+            return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+    }
+
+    return 0;
+}
+#endif /* ECC || RSA */
 
 #endif /* WOLFSSL_S32 && WOLFSSL_S32K3 */

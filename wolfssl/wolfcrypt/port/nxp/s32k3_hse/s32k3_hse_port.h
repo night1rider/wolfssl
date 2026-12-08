@@ -223,12 +223,24 @@ enum WcHashAllocHse {
     #define WC_S32_CRYPTOCB_FREE wc_S32K3_CryptoCb_Free
 #endif
 
-#if defined(WOLF_CRYPTO_CB_SETKEY) && defined(WOLFSSL_S32K3_AES)
-    /* SetKey callback: RAM IMPORT sets SW_KEY & returns CRYPTOCB_UNAVAILABLE;
-     * SKIP_IMPORT ignores key bytes & returns 0. Errors: BAD_FUNC_ARG,
-     * MEMORY_E, acquire error, WC_HW_E, or WC_TIMEOUT_E. */
+#if defined(WOLF_CRYPTO_CB_SETKEY) && \
+    (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_ECC))
+    /* SetKey callback (AES & ECC): AES RAM IMPORT sets SW_KEY & returns
+     * CRYPTOCB_UNAVAILABLE; ECC IMPORT loads HSE slot & populates pubkey
+     * (+ priv/SW_KEY under KEEP_SW_PRIV); SKIP_IMPORT validates bitlen, curve,
+     * and keyType. Errors: BAD_FUNC_ARG, MEMORY_E, ECC_BAD_ARG_E, MP_VAL,
+     * acq err, WC_HW_E, or WC_TIMEOUT_E. */
     WC_HSE_API int wc_S32K3_CryptoCb_SetKey(int devId, wc_CryptoInfo* info);
     #define WC_S32_CRYPTOCB_SETKEY wc_S32K3_CryptoCb_SetKey
+#endif
+
+#if defined(WOLF_CRYPTO_CB_EXPORT_KEY)
+    /* ExportKey callback: exports public key from HSE slot for HSE-bound ECC
+     * keys (private scalar export rejected by wolfCrypt). Returns 0,
+     * CRYPTOCB_UNAVAILABLE (no 7B id, SW_KEY set, or type != ECDSA_SIGN),
+     * BAD_FUNC_ARG, MEMORY_E, acq err, WC_HW_E, or WC_TIMEOUT_E. */
+    WC_HSE_API int wc_S32K3_CryptoCb_ExportKey(wc_CryptoInfo* info);
+    #define WC_S32_CRYPTOCB_EXPORT_KEY wc_S32K3_CryptoCb_ExportKey
 #endif
 #endif /* BUILDING_WOLFSSL || WC_HSE_PUBLIC */
 
@@ -328,6 +340,54 @@ enum WcHashAllocHse {
     #endif
 #else
     #undef WC_S32_CRYPTOCB_CMAC
+#endif
+
+/* Public Key (ECC / RSA) CryptoCB dispatcher and ECC entry points. */
+#if defined(WOLFSSL_S32K3_ECC) || defined(WOLFSSL_S32K3_RSA)
+    #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
+        /* PK CryptoCB (ECC keygen, ECDSA sign/verify, ECDH, ECC get-size /
+         * get-sig-size). Fails closed (MISSING_KEY/WC_HW_E/ECC_CURVE_OID_E) on
+         * HSE-only keys. Returns 0, CRYPTOCB_UNAVAILABLE, BAD_FUNC_ARG,
+         * BUFFER_E, ECC_BAD_ARG_E, ECC_CURVE_OID_E, MP_VAL, NOT_COMPILED_IN,
+         * MISSING_KEY, MEMORY_E, acq/HW/TO, or SW keygen/RNG errors. */
+        WC_HSE_API int wc_S32K3_CryptoCb_Pk(wc_CryptoInfo* info);
+        #define WC_S32_CRYPTOCB_PK wc_S32K3_CryptoCb_Pk
+    #endif
+#else
+    #undef WC_S32_CRYPTOCB_PK
+#endif
+
+#if defined(WOLFSSL_S32K3_ECC)
+    #ifdef __cplusplus
+        }  /* extern "C" */
+    #endif
+    #include <wolfssl/wolfcrypt/ecc.h>
+    #ifdef __cplusplus
+        extern "C" {
+    #endif
+    #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
+        /* Best-effort erase of IMPORTed RAM ECC slot (SKIP_IMPORT/NVM
+         * untouched) & free devCtx (matches wc_ecc_free best-effort contract;
+         * call wc_HSE_EraseKey() explicitly if erase status is required).
+         * Returns BAD_FUNC_ARG if key is NULL, otherwise 0. */
+        WC_HSE_API int wc_s32k3_ecc_free_ctx(ecc_key* key);
+        #if defined(WC_RETURN_ECDH_HSE_KEY_HANDLE) && \
+            defined(HAVE_ECC_DHE) && defined(WOLFSSL_S32K3_ECDH)
+        /* Key-handle ECDH (*outlen == 4, target RAM handle in out[0..3]; peer
+         * must share devId & 7B id; declines INVALID_DEVID). Acquires channel
+         * on private_key->id[MU]. Returns 0, BAD_FUNC_ARG, ECC_BAD_ARG_E (if
+         * both dp set & curves differ), MEMORY_E, CRYPTOCB_UNAVAILABLE,
+         * MISSING_KEY, acq err, WC_HW_E, WC_TIMEOUT_E. */
+        WC_HSE_API int wc_s32k3_ecc_shared_secret(ecc_key* private_key,
+                                                  ecc_key* public_key,
+                                                  byte* out, word32* outlen);
+        /* Caller-owned channel on private_key->id[MU]; same return codes. */
+        WC_HSE_API int wc_s32k3_ecc_shared_secret_ex(ecc_key* private_key,
+                                                     ecc_key* public_key,
+                                                     byte* out, word32* outlen,
+                                                     int8_t channel);
+        #endif
+    #endif
 #endif
 
 #ifdef __cplusplus

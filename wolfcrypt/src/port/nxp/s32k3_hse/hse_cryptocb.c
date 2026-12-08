@@ -126,11 +126,25 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
                 "Crypto CB CMAC (%d)\r\n", infoArg->cmac.type);
             return WC_S32_CRYPTOCB_CMAC(infoArg);
 #endif
+#ifdef WC_S32_CRYPTOCB_PK
+        case WC_ALGO_TYPE_PK:
+            WOLFSSL_S32K3_DEBUG_PRINTF(
+                "Crypto CB PK (%d)\r\n", infoArg->pk.type);
+            ret = WC_S32_CRYPTOCB_PK(infoArg);
+            break;
+#endif
 #ifdef WC_S32_CRYPTOCB_SETKEY
         case WC_ALGO_TYPE_SETKEY:
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB SETKEY (type=%d)\r\n", infoArg->setkey.type);
             return WC_S32_CRYPTOCB_SETKEY(devIdArg, infoArg);
+#endif
+#ifdef WC_S32_CRYPTOCB_EXPORT_KEY
+        case WC_ALGO_TYPE_EXPORT_KEY:
+            WOLFSSL_S32K3_DEBUG_PRINTF(
+                "Crypto CB EXPORT_KEY (type=%d)\r\n", infoArg->export_key.type);
+            ret = WC_S32_CRYPTOCB_EXPORT_KEY(infoArg);
+            break;
 #endif
 #ifdef WC_S32_CRYPTOCB_COPY
         case WC_ALGO_TYPE_COPY:
@@ -219,6 +233,12 @@ int wc_S32K3_CryptoCb_Free(wc_CryptoInfo* info)
     if (info->free.algo == WC_ALGO_TYPE_CMAC &&
         info->free.type == WC_CMAC_AES) {
         (void)wc_s32k3_cmac_free((Cmac*)info->free.obj);
+    }
+#endif
+#ifdef WOLFSSL_S32K3_ECC
+    if (info->free.algo == WC_ALGO_TYPE_PK &&
+        info->free.type == WC_PK_TYPE_EC_KEYGEN) {
+        (void)wc_s32k3_ecc_free_ctx((ecc_key*)info->free.obj);
     }
 #endif
     return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);

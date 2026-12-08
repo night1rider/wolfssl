@@ -237,16 +237,84 @@ WC_HSE_LOCAL uint32_t wc_HSE_RngAutoChannel(uint8_t *pOutput, uint32_t numBytes,
     WC_HSE_KEY_HANDLE((ctx)->hseKeyCatalog, (ctx)->hseKeyGroup, \
                       (ctx)->hseKeySlot)
 
-#if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)
+#if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC) || \
+    defined(WOLFSSL_S32K3_ECC)
 /* Fill common targetKeyHandle / pKeyInfo / invalid cipher&auth fields. */
 WC_HSE_LOCAL void wc_HSE_SetupImportKeyReq(
     volatile wc_hseSrvDescriptor_t *srvDesc, uint32_t targetKeyHandle,
     volatile void *pKeyInfo);
+/* Query full wc_hseKeyInfo_t on caller-owned (muInstance, requestedCh).
+ * Returns OK, INVALID_PARAM, TIMEOUT, or HSE service response. */
+WC_HSE_LOCAL uint32_t wc_HSE_GetKeyInfo_ex(uint8_t muInstance,
+                                           int8_t requestedCh,
+                                           uint32_t keyHandle,
+                                           wc_hseKeyInfo_t* pKeyInfo,
+                                           void* heap);
+#endif
 
+#if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)
 /* Allocate aes->devCtx from aes->id[] if unset; returns 0,
  * CRYPTOCB_UNAVAILABLE (idLen==0), BAD_FUNC_ARG, or MEMORY_E. */
 WC_HSE_LOCAL int wc_s32k3_aes_ensure_ctx(Aes* aes);
 #endif
+
+#if defined(WOLFSSL_S32K3_ECC) || defined(WOLFSSL_S32K3_RSA)
+/* Map hash digest byte length (20/28/32/48/64) to HSE hash algorithm ID.
+ * Returns 0 on match or CRYPTOCB_UNAVAILABLE if unmapped. */
+WC_HSE_LOCAL int wc_HSE_HashLenToAlgo(word32 hashLen, uint8_t* hseAlgo);
+#endif
+
+#if defined(WOLFSSL_S32K3_ECC)
+/* Validate HSE ECC key info (bitLen + curveId) for NIST P-256/P-521.
+ * Returns WC_HSE_SRV_RSP_OK or WC_HSE_SRV_RSP_NOT_SUPPORTED. */
+WC_HSE_LOCAL uint32_t wc_HSE_EccKeyInfoToCurve(const wc_hseKeyInfo_t* ki,
+                                               int* wolfCurveId,
+                                               uint32_t* keyByteSize);
+/* Allocate key->devCtx from 7B key->id[] if unset; returns 0,
+ * CRYPTOCB_UNAVAILABLE (idLen != 7), BAD_FUNC_ARG, or MEMORY_E. */
+WC_HSE_LOCAL int wc_s32k3_ecc_ensure_ctx(ecc_key* key);
+/* Guard SW fallback on HSE-id keys: returns CRYPTOCB_UNAVAILABLE if key is
+ * NULL, idLen != 7, or SW_KEY is set; otherwise MISSING_KEY. */
+WC_HSE_LOCAL int wc_s32k3_ecc_sw_check(const ecc_key* key);
+#ifdef WOLF_CRYPTO_CB_SETKEY
+/* SetKey helpers (caller owns channel on obj->id[MU]; keySz ignored).
+ * Validates P-256/P-521 first; clears SW_KEY & zeroizes old SW scalar;
+ * IMPORT loads RAM slot (+ pubkey, + priv/SW_KEY under KEEP_SW_PRIV) and
+ * invalidates stale state/RAM slot on HSE failure; SKIP_IMPORT validates
+ * keyBitLen, eccCurveId, and keyType. Returns 0, BAD_FUNC_ARG, MEMORY_E,
+ * CRYPTOCB_UNAVAILABLE, ECC_BAD_ARG_E, MP_VAL, WC_HW_E, or WC_TIMEOUT_E. */
+WC_HSE_LOCAL int wc_S32K3_EccSetKey_Priv_ex(ecc_key* obj, ecc_key* tmpKey,
+                                            word32 keySz, int8_t channel);
+WC_HSE_LOCAL int wc_S32K3_EccSetKey_Pub_ex(ecc_key* obj, ecc_key* tmpKey,
+                                           word32 keySz, int8_t channel);
+#endif
+#ifdef WC_S32_CRYPTOCB_ECDSA_SIGN
+/* ECDSA sign on caller-owned channel (single GET_KEY_INFO; fails closed with
+ * WC_HW_E/MISSING_KEY on HSE-only keys). Returns 0, BAD_FUNC_ARG, BUFFER_E,
+ * MEMORY_E, CRYPTOCB_UNAVAILABLE (SW_KEY/no-id), MISSING_KEY, WC_HW_E,
+ * WC_TIMEOUT_E. */
+WC_HSE_LOCAL int wc_s32k3_ecdsa_sign_wrapper_ex(const byte* hash,
+                                                word32 hashLen, byte* sig,
+                                                word32* sigLen, ecc_key* key,
+                                                int8_t channel);
+#endif
+#ifdef WC_S32_CRYPTOCB_ECDSA_VERIFY
+/* ECDSA verify on caller-owned channel (single GET_KEY_INFO; sets *result=0/1;
+ * fails closed on HSE-only keys). Returns 0, BAD_FUNC_ARG, MEMORY_E,
+ * CRYPTOCB_UNAVAILABLE (SW_KEY/no-id), MISSING_KEY, WC_HW_E, WC_TIMEOUT_E. */
+WC_HSE_LOCAL int wc_s32k3_ecdsa_verify_wrapper_ex(const byte* sig,
+                                                  word32 sigLen,
+                                                  const byte* hash,
+                                                  word32 hashLen, int* result,
+                                                  ecc_key* key, int8_t channel);
+#endif
+/* Keygen/SKIP-export on key->id[MU] (acquires its own channels; SW keygen uses
+ * caller rng or local DRBG if NULL; SKIP_IMPORT verifies curve and ECC_PAIR).
+ * Returns 0, BAD_FUNC_ARG, ECC_BAD_ARG_E, ECC_CURVE_OID_E, MP_VAL,
+ * NOT_COMPILED_IN, MEMORY_E, or acq/HW/TIMEOUT/rng err. */
+WC_HSE_LOCAL int wc_s32k3_ecc_keygen_ex(WC_RNG* rng, ecc_key* key, int size,
+                                        int curveId);
+#endif /* WOLFSSL_S32K3_ECC */
 
 #ifdef __cplusplus
 }

@@ -117,7 +117,7 @@
 #endif
 
 /* Algorithm selection: define WOLFSSL_S32K3 for all supported HSE algos
- * (TRNG/SEED, SHA-256, AES, CMAC), or define specific WOLFSSL_S32K3_* gates.
+ * (TRNG/SEED, SHA-256, AES, CMAC, ECC), or define WOLFSSL_S32K3_* gates.
  * WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS is internal, not for users. */
 
 /* Start assuming all algorithms enabled */
@@ -158,6 +158,14 @@
     #endif
 #endif
 
+#ifdef WOLFSSL_S32K3_ECC
+    #undef WOLFSSL_S32K3_ECC
+    #define WOLFSSL_S32K3_ECC
+    #ifdef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+        #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+    #endif
+#endif
+
 /* Disable S32K3 algorithms if core wolfSSL dependency is disabled */
 #if defined(WOLFSSL_S32K3_TRNG) && defined(WC_NO_RNG)
     #undef WOLFSSL_S32K3_TRNG
@@ -171,6 +179,9 @@
 #if defined(WOLFSSL_S32K3_CMAC) && \
     ((!defined(WOLFSSL_CMAC) && !defined(HAVE_CMAC_KDF)) || defined(NO_AES))
     #undef WOLFSSL_S32K3_CMAC
+#endif
+#if defined(WOLFSSL_S32K3_ECC) && !defined(HAVE_ECC)
+    #undef WOLFSSL_S32K3_ECC
 #endif
 
 /* =============================================================================
@@ -205,6 +216,12 @@
     #error "WOLFSSL_S32K3_CMAC is incompatible with WC_HSE_NO_ALLOC"
 #endif
 
+/* Reject ECC + WC_HSE_NO_ALLOC: ECC HAL/CryptoCB allocates devCtx and bounces
+ * keyInfo, signature, and public-key buffers for timeout safety. */
+#if defined(WOLFSSL_S32K3_ECC) && defined(WC_HSE_NO_ALLOC)
+    #error "WOLFSSL_S32K3_ECC is incompatible with WC_HSE_NO_ALLOC"
+#endif
+
 /* Reject AES + WC_HSE_NO_ALLOC without zero-copy and disabled cache mgmt:
  * bounce paths are compiled out, and strict 32B cache alignment rejects
  * 16B IVs, AES-128 keys, and <=16B GCM tags in place. */
@@ -235,6 +252,11 @@
         !defined(NO_AES) && !defined(WC_HSE_NO_ALLOC) && \
         !defined(WOLFSSL_NO_AES_KEY_SET_CHECK)
         #define WOLFSSL_S32K3_CMAC
+    #endif
+    #if !defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC) && \
+        !defined(WC_HSE_NO_ALLOC) && !defined(NO_ECC_DHE) && \
+        !defined(WOLF_CRYPTO_CB_ONLY_ECC)
+        #define WOLFSSL_S32K3_ECC
     #endif
     #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
 #endif
@@ -285,6 +307,72 @@
     #ifdef WOLFSSL_NO_AES_KEY_SET_CHECK
         #error "WOLFSSL_S32K3_CMAC requires AES key-set check"
     #endif
+#endif
+
+#ifdef WOLFSSL_S32K3_ECC
+    #ifdef WC_TEST_FORMAT_KEY_CATALOGS
+        #ifndef WC_TEST_NO_ECC_SIGN_VERIFY_ZERO_DIGEST
+            #define WC_TEST_NO_ECC_SIGN_VERIFY_ZERO_DIGEST
+        #endif
+        /* For custom/unit HSE-only ECC harnesses (full stock wolfcrypt_test()
+         * additionally needs explicit WC_HSE_ECC_KEEP_SW_PRIV for raw ECDH). */
+        #ifndef WC_HSE_ECC_KEEP_SW_PRIV
+            #ifndef WC_TEST_SKIP_ECC_PRIVATE_EXPORT
+                #define WC_TEST_SKIP_ECC_PRIVATE_EXPORT
+            #endif
+            #ifndef WC_TEST_SKIP_ECC_CHECK_KEY
+                #define WC_TEST_SKIP_ECC_CHECK_KEY
+            #endif
+        #endif
+    #endif
+    #ifndef WOLF_CRYPTO_CB_SETKEY
+        #define WOLF_CRYPTO_CB_SETKEY
+    #endif
+    #ifndef WOLF_CRYPTO_CB_EXPORT_KEY
+        #define WOLF_CRYPTO_CB_EXPORT_KEY
+    #endif
+    #ifndef WOLF_PRIVATE_KEY_ID
+        #define WOLF_PRIVATE_KEY_ID
+    #endif
+    /* Mirror settings.h derivation (hse_settings.h runs before HAVE_ECC_SIGN
+     * and HAVE_ECC_VERIFY are derived from HAVE_ECC). */
+    #if defined(NO_ECC_SIGN) || \
+        (defined(ECC_TIMING_RESISTANT) && defined(WC_NO_RNG))
+        #ifndef WOLFSSL_S32K3_DO_NOT_USE_ECDSA_SIGN
+            #define WOLFSSL_S32K3_DO_NOT_USE_ECDSA_SIGN
+        #endif
+    #endif
+    #ifdef NO_ECC_VERIFY
+        #ifndef WOLFSSL_S32K3_DO_NOT_USE_ECDSA_VERIFY
+            #define WOLFSSL_S32K3_DO_NOT_USE_ECDSA_VERIFY
+        #endif
+    #endif
+    #ifndef WOLFSSL_S32K3_DO_NOT_USE_ECDSA_SIGN
+        #define WC_S32_CRYPTOCB_ECDSA_SIGN
+    #endif
+    #ifndef WOLFSSL_S32K3_DO_NOT_USE_ECDSA_VERIFY
+        #define WC_S32_CRYPTOCB_ECDSA_VERIFY
+    #endif
+    #if defined(WC_HSE_ECC_KEEP_SW_PRIV) && defined(WOLFSSL_ECC_BLIND_K)
+        #error "WC_HSE_ECC_KEEP_SW_PRIV cannot be used with WOLFSSL_ECC_BLIND_K"
+    #endif
+    #if defined(WC_HSE_ECC_KEEP_SW_PRIV) && \
+        defined(WOLFSSL_S32K3_ECC_NATIVE_KEYGEN)
+        #error "WC_HSE_ECC_KEEP_SW_PRIV needs S32K3_ECC_NATIVE_KEYGEN off"
+    #endif
+    #ifdef NO_ECC_DHE
+        #error "WOLFSSL_S32K3_ECC is incompatible with NO_ECC_DHE"
+    #endif
+    #ifdef WOLF_CRYPTO_CB_ONLY_ECC
+        #error "WOLFSSL_S32K3_ECC is incompatible with WOLF_CRYPTO_CB_ONLY_ECC"
+    #endif
+#endif
+
+#if defined(WOLFSSL_S32K3_ECDH) && !defined(WOLFSSL_S32K3_ECC)
+    #error "WOLFSSL_S32K3_ECDH requires WOLFSSL_S32K3_ECC"
+#endif
+#if defined(WOLFSSL_S32K3_ECDH) && !defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+    #error "WOLFSSL_S32K3_ECDH requires WC_RETURN_ECDH_HSE_KEY_HANDLE"
 #endif
 /* =============================================================================
  * Algorithm Selection Logic - END
@@ -340,7 +428,14 @@
     #define WC_HSE_TEST_CATALOG_RAM     2 /* == HSE_KEY_CATALOG_ID_RAM */
     /* Little-endian WC_HSE_KF_USAGE_{ENCRYPT|DECRYPT|SIGN|VERIFY} (0x000F). */
     #define WC_HSE_TEST_FLAGS_ALL_OPS   0x0F
-    #define WC_HSE_TEST_FLAGS_HI_NONE   0x00
+    /* Key-flag byte literals for test presets (little-endian uint16_t):
+     *   0x04 = WC_HSE_KF_USAGE_SIGN,   0x08 = WC_HSE_KF_USAGE_VERIFY,
+     *   0x10 = WC_HSE_KF_USAGE_EXCHANGE, hi 0x08 (0x0800) = EXPORTABLE */
+    #define WC_HSE_TEST_FLAGS_SIGN_VFY  0x0C /* SIGN | VERIFY */
+    #define WC_HSE_TEST_FLAGS_VERIFY    0x08 /* VERIFY */
+    #define WC_HSE_TEST_FLAGS_EXCHANGE  0x10 /* EXCHANGE */
+    #define WC_HSE_TEST_FLAGS_HI_NONE   0x00 /* high byte: none */
+    #define WC_HSE_TEST_FLAGS_HI_EXP    0x08 /* high byte: ACCESS_EXPORTABLE */
 
     #ifndef WC_TEST_AES_CBC_ID
         #define WC_TEST_AES_CBC_ID \
@@ -361,6 +456,48 @@
         #define WC_TEST_CMAC_ID \
             { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 3, 0, \
               WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_NONE, 0 }
+    #endif
+    #ifndef WC_TEST_ECC_PAIR_P256_ID
+        #define WC_TEST_ECC_PAIR_P256_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (1 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
+              (WC_HSE_TEST_FLAGS_SIGN_VFY | WC_HSE_TEST_FLAGS_EXCHANGE), \
+              WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+    #endif
+    #ifndef WC_TEST_ECC_PUB_P256_ID
+        #define WC_TEST_ECC_PUB_P256_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (2 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
+              WC_HSE_TEST_FLAGS_VERIFY, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+    #endif
+    #ifndef WC_TEST_ECC_PAIR_P521_ID
+        #define WC_TEST_ECC_PAIR_P521_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (3 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
+              (WC_HSE_TEST_FLAGS_SIGN_VFY | WC_HSE_TEST_FLAGS_EXCHANGE), \
+              WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+    #endif
+    #ifndef WC_TEST_ECC_PUB_P521_ID
+        #define WC_TEST_ECC_PUB_P521_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (4 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
+              WC_HSE_TEST_FLAGS_VERIFY, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+    #endif
+    #ifndef WC_TEST_ECDH_PAIR_P256_ID
+        #define WC_TEST_ECDH_PAIR_P256_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (1 + WC_TEST_RAM_SHE_OFFSET), 1, 0, \
+              WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+    #endif
+    #ifndef WC_TEST_ECDH_PUB_P256_ID
+        #define WC_TEST_ECDH_PUB_P256_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (2 + WC_TEST_RAM_SHE_OFFSET), 1, 0, \
+              WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+    #endif
+    #ifndef WC_TEST_ECDH_PAIR_P521_ID
+        #define WC_TEST_ECDH_PAIR_P521_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (3 + WC_TEST_RAM_SHE_OFFSET), 1, 0, \
+              WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+    #endif
+    #ifndef WC_TEST_ECDH_PUB_P521_ID
+        #define WC_TEST_ECDH_PUB_P521_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (4 + WC_TEST_RAM_SHE_OFFSET), 1, 0, \
+              WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
     #endif
 #endif
 
