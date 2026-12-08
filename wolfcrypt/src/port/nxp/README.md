@@ -979,9 +979,8 @@ auto-enables `WOLFSSL_S32K3_TRNG` (unless `WC_NO_RNG` is defined),
 `WC_HSE_NO_ALLOC`, `WOLF_CRYPTO_CB_ONLY_RSA`, or `WOLFSSL_NO_RSA_SW` is
 defined), and `WOLFSSL_S32K3_SHE` (when `WOLFSSL_SHE`, AES-CBC, CMAC or
 `HAVE_CMAC_KDF`, and an AES-direct mode are enabled and neither
-`NO_WC_SHE_IMPORT_M123` nor `WC_HSE_NO_ALLOC` is defined; auto-enabling SHE
-does **not** define `WC_HSE_CATALOG_SHE` so existing non-SHE key-catalog
-group indices do not shift unexpectedly).
+`NO_WC_SHE_IMPORT_M123` nor `WC_HSE_NO_ALLOC` is defined; also defines
+`WC_HSE_CATALOG_SHE` unless `WC_HSE_NO_CATALOG_SHE` is set).
 Whenever `WOLFSSL_S32K3_SHA` is
 active, `WOLF_CRYPTO_CB_COPY` and `WOLFSSL_NO_HASH_RAW` are also forced.
 Whenever `WOLFSSL_S32K3_AES` is active, `WOLF_CRYPTO_CB_SETKEY` and
@@ -1720,15 +1719,15 @@ non-SHE `WOLFSSL_S32K3_*` gate is set). Defining `WOLFSSL_S32K3_SHE` is
 additive (it does not disable TRNG, SHA, AES, CMAC, ECC, or RSA auto-enable)
 and forces `WOLFSSL_SHE_EXTENDED`, `WOLF_PRIVATE_KEY_ID`, and (when
 `WC_USE_DEVID` is defined without `WC_TEST_SHE_LOADKEY_ID`)
-`NO_WC_SHE_LOADKEY_TEST`. Whenever `WOLFSSL_S32K3_SHE` is enabled (explicitly
-or auto-enabled via `WOLFSSL_SHE`), `WC_HSE_CATALOG_SHE` is also defined to
-select the SHE-first key-catalog layout (5 NVM SHE groups, 1 RAM SHE group)
+`NO_WC_SHE_LOADKEY_TEST`. Enabling `WOLFSSL_S32K3_SHE` (explicit or auto) also
+defines `WC_HSE_CATALOG_SHE` to select the SHE-first key-catalog layout (5 NVM
+SHE groups, 1 RAM SHE group) across both `settings.h` and HAL translation units
 unless `WC_HSE_NO_CATALOG_SHE` is defined to opt out of catalog group shifting.
 `HSE_SPT_SHE` must be present in the HSE interface headers for `hse_she.c` and
 `WC_S32_CRYPTOCB_SHE` to compile (explicit `WOLFSSL_S32K3_SHE` fails with
 `#error` when `HSE_SPT_SHE` is absent, while auto-enabled SHE silently undefs
-`WC_S32_CRYPTOCB_SHE`); `s32k3_she_source_cb.c` has no HSE header
-dependency. To select the SHE-first key-catalog layout without enabling
+`WC_S32_CRYPTOCB_SHE`); `s32k3_she_source_cb.c` has no HSE header dependency.
+To select the SHE-first key-catalog layout without enabling
 `WOLFSSL_S32K3_SHE`, define `WC_HSE_CATALOG_SHE` directly.
 
 ```c
@@ -1795,9 +1794,10 @@ if (ret == 0) {
   mismatch; pass `targetKeyId == 0` to derive from `id[]`). M2P header and
   group KDF overrides are scoped to each call and restored before returning.
 - **M4/M5 loading, GetUID, and unsupported ops:** On HSE-bound contexts,
-  `wc_SHE_GenerateM4M5()` ignores its `uid`, `authKeyId`, `targetKeyId`,
-  `newKey`, and `counter` arguments, commits the imported M1-M3 into HSE via
-  `wc_HSE_SheLoadKey_ex()`, and returns HSE's M4/M5 proof
+  `wc_SHE_GenerateM4M5()` ignores its `uid`, `authKeyId`, `newKey`, and
+  `counter` arguments (any non-zero `targetKeyId` must match `id[]`, returning
+  `BAD_FUNC_ARG` otherwise), commits the imported M1-M3 into HSE via
+  quarantined `wc_HSE_SheLoadKey_alloc_ex()`, and returns HSE's M4/M5 proof
   (use `wc_SHE_LoadKey_Verify_Id()` as the normal entry point). It requires
   `wc_SHE_ImportM1M2M3()` first (`BAD_STATE_E` otherwise) and validates both
   `id[]`'s slot and that the imported M1 target key ID matches `id[]` (and
@@ -1815,7 +1815,9 @@ if (ret == 0) {
   `s32k3_she_source_cb.h`):** Register `s32k3_she_source_cryptocb` at
   `WOLFSSL_S32K3_SW_GEN_DEVID` (default `WOLFSSL_S32_DEVID + 1`, or `10` on
   non-S32K3 hosts; `#error` checked in `s32k3_she_source_cb.c` against HSE
-  devIds) to generate M1-M5 in pure software using explicit non-zero
+  devIds; callers must check registration succeeds because an unregistered
+  `devId` falls back to core 4-bit software SHE) to generate M1-M5 in pure
+  software using explicit non-zero
   `WC_S32K3_SHE_*_ID` identifiers and `WC_HSE_SHE_FLAG_*` 6-bit FID helpers
   (both defined in `s32k3_she_source_cb.h` with zero HSE/BSP header
   dependencies). Helper `s32k3_she_source_slot_to_keyid(grp, slt)` maps NVM
@@ -1963,17 +1965,17 @@ to a child devId (e.g. `10`).
   TRNG/SHA/AES/CMAC/ECC/RSA; requires `WOLFSSL_SHE`, AES-CBC,
   CMAC/`HAVE_CMAC_KDF`, AES-direct or deriving mode, `!NO_WC_SHE_IMPORT_M123`,
   `!WC_HSE_NO_ALLOC`, and `HSE_SPT_SHE` in HSE headers; forces
-  `WOLFSSL_SHE_EXTENDED`, `WOLF_PRIVATE_KEY_ID`, `WC_HSE_CATALOG_SHE` unless
-  `WC_HSE_NO_CATALOG_SHE` is set, and `NO_WC_SHE_LOADKEY_TEST` when
-  `WC_USE_DEVID` is set without `WC_TEST_SHE_LOADKEY_ID`; explicit
+  `WOLFSSL_SHE_EXTENDED`, `WOLF_PRIVATE_KEY_ID`, and `NO_WC_SHE_LOADKEY_TEST`
+  when `WC_USE_DEVID` is set without `WC_TEST_SHE_LOADKEY_ID`; defines
+  `WC_HSE_CATALOG_SHE` unless `WC_HSE_NO_CATALOG_SHE` is set; explicit
   `WOLFSSL_S32K3_SHE` fails with `#error` without `HSE_SPT_SHE`; `#error` with
   `WC_HSE_NO_ALLOC`)
-- `WC_HSE_CATALOG_SHE` (default: auto (`WOLFSSL_S32K3_SHE`)): Select SHE-first
-  HSE key-catalog layout (5 NVM SHE groups, 1 RAM SHE group, shifted RAM/NVM
-  group offsets); auto-defined whenever `WOLFSSL_S32K3_SHE` is enabled unless
-  `WC_HSE_NO_CATALOG_SHE` is set
+- `WC_HSE_CATALOG_SHE` (default: off, or auto when `WOLFSSL_S32K3_SHE` is
+  active): Select SHE-first HSE key-catalog layout (5 NVM SHE groups, 1 RAM SHE
+  group, shifted RAM/NVM group offsets); auto-defined when `WOLFSSL_S32K3_SHE`
+  is active unless `WC_HSE_NO_CATALOG_SHE` is set
 - `WC_HSE_NO_CATALOG_SHE` (default: off): Opt out of automatic
-  `WC_HSE_CATALOG_SHE` group shifting when `WOLFSSL_S32K3_SHE` is enabled
+  `WC_HSE_CATALOG_SHE` group shifting when `WOLFSSL_S32K3_SHE` is active
 - `WC_S32K3_SHE_EXT_KDF_ENC_C` / `_MAC_C` (default: via `wc_s32k3_hse_ext.h`):
   Optional opaque 4x16-byte KDF input constants (`CENC` / `CMAC`) for extended
   SHE NVM groups 1–4 (`KEY_11`–`KEY_50`; `hal_nxp` / `nxp-mcuxpresso/ele_hseb`

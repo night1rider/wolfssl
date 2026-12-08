@@ -318,14 +318,11 @@
          defined(WOLFSSL_AES_XTS) || defined(WOLFSSL_DTLS13)) && \
         !defined(WC_HSE_NO_ALLOC)
         #define WOLFSSL_S32K3_SHE
+        #if !defined(WC_HSE_CATALOG_SHE) && !defined(WC_HSE_NO_CATALOG_SHE)
+            #define WC_HSE_CATALOG_SHE
+        #endif
     #endif
     #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
-#endif
-
-#ifdef WOLFSSL_S32K3_SHE
-    #if !defined(WC_HSE_CATALOG_SHE) && !defined(WC_HSE_NO_CATALOG_SHE)
-        #define WC_HSE_CATALOG_SHE
-    #endif
 #endif
 
 #ifdef WOLFSSL_S32K3_SHA

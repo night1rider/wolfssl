@@ -58,10 +58,12 @@ int s32k3_she_source_set_group_kdf(wc_SHE* she, int grp)
     static const byte baseEncC[WC_SHE_KEY_SZ] = WC_SHE_KEY_UPDATE_ENC_C;
     static const byte baseMacC[WC_SHE_KEY_SZ] = WC_SHE_KEY_UPDATE_MAC_C;
 #if defined(WC_S32K3_SHE_EXT_KDF_ENC_C) && defined(WC_S32K3_SHE_EXT_KDF_MAC_C)
-    static const byte extEncC[WC_S32K3_SHE_NUM_GROUPS - 1U][WC_SHE_KEY_SZ] =
-        WC_S32K3_SHE_EXT_KDF_ENC_C;
-    static const byte extMacC[WC_S32K3_SHE_NUM_GROUPS - 1U][WC_SHE_KEY_SZ] =
-        WC_S32K3_SHE_EXT_KDF_MAC_C;
+    static const byte extEncC[][WC_SHE_KEY_SZ] = WC_S32K3_SHE_EXT_KDF_ENC_C;
+    static const byte extMacC[][WC_SHE_KEY_SZ] = WC_S32K3_SHE_EXT_KDF_MAC_C;
+    wc_static_assert(sizeof(extEncC) ==
+                     (WC_S32K3_SHE_NUM_GROUPS - 1U) * WC_SHE_KEY_SZ);
+    wc_static_assert(sizeof(extMacC) ==
+                     (WC_S32K3_SHE_NUM_GROUPS - 1U) * WC_SHE_KEY_SZ);
 #endif
 
     if (she == NULL || grp < 0 || grp >= (int)WC_S32K3_SHE_NUM_GROUPS) {
@@ -122,6 +124,7 @@ static int s32k3_she_source_generate_m1m2m3(wc_SHE* she, wc_CryptoInfo* info)
     if (keyId == WC_S32K3_SHE_SECRET_KEY_ID ||
         wc_s32k3_she_decode_keyid(keyId, &sheId, &grp) != 0 ||
         wc_s32k3_she_decode_keyid(authKeyId, &authSheId, &authGrp) != 0 ||
+        !wc_s32k3_she_auth_allowed(sheId, grp, authSheId, authGrp) ||
         counter > WC_SHE_COUNTER_MAX || sheFlags > WC_HSE_SHE_FLAGS_MAX) {
         return BAD_FUNC_ARG;
     }
@@ -184,7 +187,8 @@ static int s32k3_she_source_generate_m4m5(wc_SHE* she, wc_CryptoInfo* info)
 
     if (keyId == WC_S32K3_SHE_SECRET_KEY_ID ||
         wc_s32k3_she_decode_keyid(keyId, &sheId, &grp) != 0 ||
-        wc_s32k3_she_decode_keyid(authKeyId, &authSheId, &authGrp) != 0) {
+        wc_s32k3_she_decode_keyid(authKeyId, &authSheId, &authGrp) != 0 ||
+        !wc_s32k3_she_auth_allowed(sheId, grp, authSheId, authGrp)) {
         return BAD_FUNC_ARG;
     }
 

@@ -559,6 +559,25 @@ static int wc_s32k3_she_slot_to_keyid(uint8_t catalog, uint8_t group,
     return -1;
 }
 
+/* Verify optional non-zero targetKeyId matches id[]'s decoded (targetId,
+ * groupIdx); returns 1 if reqTargetId == 0 or matches, else 0. */
+static int wc_s32k3_she_target_matches(byte reqTargetId, int targetId,
+                                       uint8_t groupIdx)
+{
+    int reqSheId;
+    int reqGrp;
+
+    if (reqTargetId == 0U) {
+        return 1;
+    }
+    if (wc_s32k3_she_decode_keyid(reqTargetId, &reqSheId, &reqGrp) != 0 ||
+        reqSheId != targetId ||
+        (targetId != WC_S32K3_SHE_RAM_KEY_ID && reqGrp != (int)groupIdx)) {
+        return 0;
+    }
+    return 1;
+}
+
 /* Generate M1/M2/M3 with group KDF + 6-bit FID header overrides in software. */
 static int wc_S32K3_SheGenerateM1M2M3(wc_SHE* she, wc_CryptoInfo* info)
 {
@@ -570,8 +589,6 @@ static int wc_S32K3_SheGenerateM1M2M3(wc_SHE* she, wc_CryptoInfo* info)
     byte sheFlags = info->she.op.generateM1M2M3.flags;
     word32 counter = info->she.op.generateM1M2M3.counter;
     int targetId;
-    int reqSheId;
-    int reqGrp;
     int authSheId;
     int authGrp;
 
@@ -588,12 +605,8 @@ static int wc_S32K3_SheGenerateM1M2M3(wc_SHE* she, wc_CryptoInfo* info)
         return BAD_FUNC_ARG;
     }
 
-    if (reqTargetId != 0U) {
-        if (wc_s32k3_she_decode_keyid(reqTargetId, &reqSheId, &reqGrp) != 0 ||
-            reqSheId != targetId ||
-            (targetId != WC_S32K3_SHE_RAM_KEY_ID && reqGrp != (int)groupIdx)) {
-            return BAD_FUNC_ARG;
-        }
+    if (!wc_s32k3_she_target_matches(reqTargetId, targetId, groupIdx)) {
+        return BAD_FUNC_ARG;
     }
 
     return wc_s32k3_she_gen_m1m2m3_sw(she, info, targetId, (int)groupIdx,
@@ -607,6 +620,7 @@ static int wc_S32K3_SheGenerateM4M5(wc_SHE* she, wc_CryptoInfo* info)
     uint8_t groupIdx = she->id[WC_HSE_ID_GROUP];
     uint8_t slot = she->id[WC_HSE_ID_SLOT];
     uint8_t mu = she->id[WC_HSE_ID_MU];
+    byte reqTargetId = info->she.op.generateM4M5.targetKeyId;
     int targetId;
     int m1Auth;
     int8_t channel;
@@ -615,6 +629,7 @@ static int wc_S32K3_SheGenerateM4M5(wc_SHE* she, wc_CryptoInfo* info)
 
     targetId = wc_s32k3_she_slot_to_keyid(catalog, groupIdx, slot);
     if (targetId < 0 ||
+        !wc_s32k3_she_target_matches(reqTargetId, targetId, groupIdx) ||
         info->she.op.generateM4M5.m4 == NULL ||
         info->she.op.generateM4M5.m4Sz < WC_SHE_M4_SZ ||
         info->she.op.generateM4M5.m5 == NULL ||
@@ -650,14 +665,13 @@ static int wc_S32K3_SheGenerateM4M5(wc_SHE* she, wc_CryptoInfo* info)
     WOLFSSL_S32K3_DEBUG_CRYPTOCB_PRINTF(
         "\tHSE on MU_%u (SHE LoadKey)\n", (unsigned)mu);
 
-    /* Dispatch via _ex: uses zero-copy _native_ex when WC_HSE_ZERO_COPY_ENABLED
-     * && !WC_HSE_STRICT_CACHE_ALIGN and buffers are DMA-reachable (required by
-     * static-memory pools), otherwise bounces through quarantined _alloc_ex. */
-    status = wc_HSE_SheLoadKey_ex(mu, channel, groupIdx,
-                                  she->m1, she->m2, she->m3,
-                                  info->she.op.generateM4M5.m4,
-                                  info->she.op.generateM4M5.m5,
-                                  she->heap);
+    /* Always bounce through quarantined _alloc_ex so a late HSE completion
+     * after timeout cannot DMA into caller m4/m5 or freed wc_SHE memory. */
+    status = wc_HSE_SheLoadKey_alloc_ex(mu, channel, groupIdx,
+                                        she->m1, she->m2, she->m3,
+                                        info->she.op.generateM4M5.m4,
+                                        info->she.op.generateM4M5.m5,
+                                        she->heap);
     wc_MU_ReleaseChannel(mu, channel);
 
     if (status == WC_HSE_SRV_RSP_TIMEOUT) {

@@ -26,6 +26,7 @@
 #define S32K3_SHE_SOURCE_CB_H
 
 #include <wolfssl/wolfcrypt/settings.h>
+#include <wolfssl/wolfcrypt/types.h>
 
 /* NXP 6-bit SHE FID flags (bits 5..0: WRITE_PROTECT..VERIFY_ONLY; see public
  * NXP AN5401_sw CSEc_functions.c and AUTOSAR_FO_TR_SecureHardwareExtensions;
@@ -33,8 +34,9 @@
  * at bit 0). Defined here with zero HSE/BSP header dependencies so both S32K3
  * target and off-device provisioning hosts can build flags consistently.
  * Each helper normalizes its boolean argument with !!(v) so truthy values
- * cannot bleed into adjacent FID bits; WC_HSE_SHE_FLAGS() casts without
- * masking so out-of-range values (> 0x3F) fail closed in the callbacks. */
+ * cannot bleed into adjacent FID bits; WC_HSE_SHE_FLAGS(f) evaluates f once
+ * and saturates any out-of-range value (> 0x3F, including >= 0x100 or
+ * negative) to 0xFF so callbacks fail closed with BAD_FUNC_ARG. */
 #define WC_HSE_SHE_WRITABLE                 0
 #define WC_HSE_SHE_WRITE_PROTECTED          1
 #define WC_HSE_SHE_FLAG_WRITE_PROTECT(v)    ((byte)((!!(v)) << 5))
@@ -53,14 +55,19 @@
 #define WC_HSE_SHE_VERIFY_AND_GENERATE      0
 #define WC_HSE_SHE_VERIFY_ONLY              1
 #define WC_HSE_SHE_FLAG_VERIFY_ONLY(v)      ((byte)((!!(v)) << 0))
-#define WC_HSE_SHE_FLAGS(f)                 ((byte)(f))
 #define WC_HSE_SHE_FLAGS_MAX                0x3FU
 #define WC_S32K3_SHE_FLAGS_MAX              WC_HSE_SHE_FLAGS_MAX
+static WC_INLINE byte wc_hse_she_flags_check(unsigned long f)
+{
+    return (f > WC_HSE_SHE_FLAGS_MAX) ? (byte)0xFFU : (byte)f;
+}
+#define WC_HSE_SHE_FLAGS(f)  wc_hse_she_flags_check((unsigned long)(f))
 
 #if defined(WOLFSSL_SHE) && defined(WOLFSSL_S32K3_SHE)
 
 #include <wolfssl/wolfcrypt/wc_she.h>
 #include <wolfssl/wolfcrypt/cryptocb.h>
+#include <wolfssl/wolfcrypt/memory.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -181,6 +188,31 @@ static WC_INLINE int wc_s32k3_she_decode_keyid(byte keyId, int* sheId, int* grp)
     return -1;
 }
 
+/* Validate (targetSheId, targetGrp, authSheId, authGrp) against HIS-SHE / NXP
+ * hse_srv_she_cmds.h SHE_LOAD_KEY authorization rules. Allows bare 4-bit
+ * protocol self-auth (authGrp == 0) for KEY_11..50 when caller uses
+ * s32k3_she_source_slot_to_keyid(). */
+static WC_INLINE int wc_s32k3_she_auth_allowed(int targetSheId, int targetGrp,
+                                               int authSheId, int authGrp)
+{
+    if (targetSheId == WC_S32K3_SHE_MASTER_ECU_KEY_ID) {
+        return (authSheId == WC_S32K3_SHE_MASTER_ECU_KEY_ID);
+    }
+    if (targetSheId == WC_S32K3_SHE_BOOT_MAC_KEY_ID ||
+        targetSheId == WC_S32K3_SHE_BOOT_MAC_ID) {
+        return (authSheId == WC_S32K3_SHE_MASTER_ECU_KEY_ID ||
+                authSheId == WC_S32K3_SHE_BOOT_MAC_KEY_ID);
+    }
+    if (targetSheId == WC_S32K3_SHE_RAM_KEY_ID) {
+        return (authSheId == WC_S32K3_SHE_SECRET_KEY_ID ||
+                (authSheId >= WC_S32K3_SHE_KEY_1_ID &&
+                 authSheId <= WC_S32K3_SHE_KEY_10_ID));
+    }
+    return (authSheId == WC_S32K3_SHE_MASTER_ECU_KEY_ID ||
+            (authSheId == targetSheId &&
+             (authGrp == targetGrp || authGrp == 0)));
+}
+
 #ifdef WOLFSSL_SHE_EXTENDED
 #if defined(__GNUC__)
     #define WC_S32K3_SHE_NOINLINE __attribute__((noinline, unused))
@@ -225,10 +257,12 @@ static WC_S32K3_SHE_NOINLINE int wc_s32k3_she_gen_m1m2m3_sw_saved(
     int authSheId, int applyKdf)
 {
 #if defined(WC_S32K3_SHE_EXT_KDF_ENC_C) && defined(WC_S32K3_SHE_EXT_KDF_MAC_C)
-    static const byte extEncC[WC_S32K3_SHE_NUM_GROUPS - 1U][WC_SHE_KEY_SZ] =
-        WC_S32K3_SHE_EXT_KDF_ENC_C;
-    static const byte extMacC[WC_S32K3_SHE_NUM_GROUPS - 1U][WC_SHE_KEY_SZ] =
-        WC_S32K3_SHE_EXT_KDF_MAC_C;
+    static const byte extEncC[][WC_SHE_KEY_SZ] = WC_S32K3_SHE_EXT_KDF_ENC_C;
+    static const byte extMacC[][WC_SHE_KEY_SZ] = WC_S32K3_SHE_EXT_KDF_MAC_C;
+    wc_static_assert(sizeof(extEncC) ==
+                     (WC_S32K3_SHE_NUM_GROUPS - 1U) * WC_SHE_KEY_SZ);
+    wc_static_assert(sizeof(extMacC) ==
+                     (WC_S32K3_SHE_NUM_GROUPS - 1U) * WC_SHE_KEY_SZ);
 #endif
     static const byte baseEncC[WC_SHE_KEY_SZ] = WC_SHE_KEY_UPDATE_ENC_C;
     static const byte baseMacC[WC_SHE_KEY_SZ] = WC_SHE_KEY_UPDATE_MAC_C;
@@ -278,6 +312,7 @@ static WC_S32K3_SHE_NOINLINE int wc_s32k3_she_gen_m1m2m3_sw_saved(
 
     she->m2pOverride = savedM2Ovr;
     XMEMCPY(she->m2pHeader, savedM2h, WC_SHE_KEY_SZ);
+    wc_ForceZero(savedM2h, sizeof(savedM2h));
     if (applyKdf) {
         she->kdfEncOverride = savedEncOvr;
         she->kdfMacOverride = savedMacOvr;
@@ -309,7 +344,7 @@ static WC_INLINE int wc_s32k3_she_gen_m1m2m3_sw(
     she->m2pOverride = 1;
     ret = wc_s32k3_she_call_gen_m1m2m3(she, info, targetSheId, authSheId);
     she->m2pOverride = 0;
-    XMEMSET(she->m2pHeader, 0, WC_SHE_KEY_SZ);
+    wc_ForceZero(she->m2pHeader, WC_SHE_KEY_SZ);
     return ret;
 }
 #endif /* WOLFSSL_SHE_EXTENDED */
@@ -348,6 +383,9 @@ WOLFSSL_API int s32k3_she_source_slot_to_keyid(int grp, int slt);
  *   their group KDF automatically; bare IDs (<= RAM_KEY) preserve caller's
  *   s32k3_she_source_set_group_kdf() setting.
  * - flags is NXP's 6-bit FID (WC_HSE_SHE_FLAG_*, NOT core 4-bit WC_SHE_FLAG_*).
+ *   Callers must verify wc_CryptoCb_RegisterDevice(WOLFSSL_S32K3_SW_GEN_DEVID,
+ *   ...) succeeds before generating; an unregistered devId falls back to core
+ *   4-bit software SHE where NXP 6-bit flags 0x01..0x0F are misinterpreted.
  * - M2P header overrides are scoped to each call and restored on return.
  * - Returns 0 on success, BAD_FUNC_ARG on NULL info/she, invalid key IDs,
  *   disallowed authKeyId, counter > WC_SHE_COUNTER_MAX, or
