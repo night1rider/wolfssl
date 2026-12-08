@@ -30,11 +30,7 @@
 
 #if defined(WOLF_CRYPTO_CB)
 
-/* =============================================================================
- *  Helper Declarations
- * ===========================================================================*/
-
-static int wc_S32K3_IsChildRngDevId(int devId);
+static int wc_S32K3_IsChildDevId(int devId);
 
 /* =============================================================================
  *  Callable Functions
@@ -60,19 +56,36 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
 #ifdef WOLF_CRYPTO_CB_CMD
     if (infoArg->algo_type == WC_ALGO_TYPE_NONE) {
         if (infoArg->cmd.type == WC_CRYPTOCB_CMD_TYPE_REGISTER) {
-            if (wc_S32K3_IsChildRngDevId(devIdArg)) {
+#if defined(WOLFSSL_S32K3_TRNG) || defined(WOLFSSL_S32K3_SHA)
+            int ret;
+#endif
+            if (wc_S32K3_IsChildDevId(devIdArg)) {
                 return BAD_FUNC_ARG;
             }
             if (!wc_HSE_Init()) {
                 return WC_HW_E;
             }
 #ifdef WOLFSSL_S32K3_TRNG
-            return wc_S32K3_RegisterRngDevices();
-#else
-            return 0;
+            ret = wc_S32K3_RegisterRngDevices();
+            if (ret != 0) {
+                return ret;
+            }
 #endif
+#ifdef WOLFSSL_S32K3_SHA
+            ret = wc_S32K3_RegisterShaDevices();
+            if (ret != 0) {
+#ifdef WOLFSSL_S32K3_TRNG
+                wc_S32K3_UnRegisterRngDevices();
+#endif
+                return ret;
+            }
+#endif
+            return 0;
         }
         else if (infoArg->cmd.type == WC_CRYPTOCB_CMD_TYPE_UNREGISTER) {
+#ifdef WOLFSSL_S32K3_SHA
+            wc_S32K3_UnRegisterShaDevices();
+#endif
 #ifdef WOLFSSL_S32K3_TRNG
             wc_S32K3_UnRegisterRngDevices();
 #endif
@@ -93,6 +106,13 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
                 "Crypto CB RNG/SEED (%d) -> dispatcher devId=%d\r\n",
                 infoArg->algo_type, WC_DEFAULT_RNG_DEVID);
             return WC_S32_CRYPTOCB_RNG(infoArg);
+#endif
+#ifdef WC_S32_CRYPTOCB_SHA
+        case WC_ALGO_TYPE_HASH:
+            WOLFSSL_S32K3_DEBUG_PRINTF(
+                "Crypto CB HASH (%d) -> dispatcher devId=%d\r\n",
+                infoArg->hash.type, WC_DEFAULT_SHA_DEVID);
+            return WC_S32_CRYPTOCB_SHA(infoArg);
 #endif
 #ifdef WC_S32_CRYPTOCB_COPY
         case WC_ALGO_TYPE_COPY:
@@ -120,7 +140,7 @@ int wc_S32K3_CryptoCb_RegisterDevice(int devId)
     if (devId == INVALID_DEVID) {
         devId = WOLFSSL_S32_DEVID;
     }
-    if (wc_S32K3_IsChildRngDevId(devId)) {
+    if (wc_S32K3_IsChildDevId(devId)) {
         return BAD_FUNC_ARG;
     }
     return wc_CryptoCb_RegisterDevice(devId, wc_S32_CryptoCb, NULL);
@@ -131,7 +151,7 @@ void wc_S32K3_CryptoCb_UnRegisterDevice(int devId)
     if (devId == INVALID_DEVID) {
         devId = WOLFSSL_S32_DEVID;
     }
-    if (wc_S32K3_IsChildRngDevId(devId)) {
+    if (wc_S32K3_IsChildDevId(devId)) {
         return;
     }
     wc_CryptoCb_UnRegisterDevice(devId);
@@ -141,15 +161,36 @@ void wc_S32K3_CryptoCb_UnRegisterDevice(int devId)
 #if defined(WOLF_CRYPTO_CB_COPY)
 int wc_S32K3_CryptoCb_Copy(wc_CryptoInfo* info)
 {
-    (void)info;
-    return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+    int ret = WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+
+    if (info == NULL) {
+        return BAD_FUNC_ARG;
+    }
+#ifdef WOLFSSL_S32K3_SHA
+    if (info->copy.algo == WC_ALGO_TYPE_HASH &&
+        info->copy.type == WC_HASH_TYPE_SHA256) {
+        ret = wc_s32k3_sha256_copy((wc_Sha256*)info->copy.src,
+                                   (wc_Sha256*)info->copy.dst);
+    }
+#endif
+    return ret;
 }
 #endif
 
 #if defined(WOLF_CRYPTO_CB_FREE)
 int wc_S32K3_CryptoCb_Free(wc_CryptoInfo* info)
 {
-    (void)info;
+    if (info == NULL) {
+        return BAD_FUNC_ARG;
+    }
+#ifdef WOLFSSL_S32K3_SHA
+    /* Free HSE context, then return CRYPTOCB_UNAVAILABLE so wolfSSL's
+     * wc_Sha256Free() still runs to zeroize its software buffer. */
+    if (info->free.algo == WC_ALGO_TYPE_HASH &&
+        info->free.type == WC_HASH_TYPE_SHA256) {
+        (void)wc_s32k3_sha256_free((wc_Sha256*)info->free.obj);
+    }
+#endif
     return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
 }
 #endif
@@ -158,7 +199,7 @@ int wc_S32K3_CryptoCb_Free(wc_CryptoInfo* info)
  *  Helper Functions
  * ===========================================================================*/
 
-static int wc_S32K3_IsChildRngDevId(int devId)
+static int wc_S32K3_IsChildDevId(int devId)
 {
     switch (devId) {
         case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0:
@@ -167,6 +208,8 @@ static int wc_S32K3_IsChildRngDevId(int devId)
         case WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1:
         case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0:
         case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1:
+        case WOLFSSL_S32K3_DEVID_SHA_MU0:
+        case WOLFSSL_S32K3_DEVID_SHA_MU1:
             return 1;
         default:
             return 0;

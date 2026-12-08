@@ -837,19 +837,29 @@ Verified on real silicon:
 
 This port provides the MU0/MU1 transport layer (with FIFO ticket-locked
 channel and stream pools, 32-byte D-cache-safe DMA bounce buffers, optional
-DMA-window validation, and D-flash interlocks) plus hardware RNG/SEED offload:
+DMA-window validation, and D-flash interlocks) plus hardware RNG/SEED and
+SHA-256 offload:
 
-- **`WC_ALGO_TYPE_SEED` (default):** Seeds and reseeds wolfSSL's software
-  Hash-DRBG (`WC_RNG`) from HSE. `WC_DEFAULT_RNG_CLASS` defaults to `PTG.3`
+- **`WC_ALGO_TYPE_SEED` (default):** Seeds and reseeds wolfSSL's Hash-DRBG
+  (`WC_RNG`) from HSE. `WC_DEFAULT_RNG_CLASS` defaults to `PTG.3`
   (AIS-31 / SP 800-90B: prediction resistance enabled, reseeded from the
   hardware TRNG every 16 bytes) and can be overridden in `user_settings.h` to
   `WC_HSE_RNG_CLASS_DRG4_NUM` (reseed per call) or `WC_HSE_RNG_CLASS_DRG3_NUM`
-  (fastest, prediction resistance disabled).
+  (fastest, prediction resistance disabled). Note: when `WOLFSSL_S32K3_SHA` is
+  active (default), `WC_RNG` forwards its internal Hash-DRBG SHA-256 operations
+  through `drbg->devId` to HSE (adding MU round trips and a dependency on HSE
+  SHA-256 availability); define `WOLFSSL_S32K3_TRNG` alone to keep Hash-DRBG
+  hashing in software, or `WOLFSSL_S32K3_RNG_DIRECT` to bypass Hash-DRBG.
 - **`WC_ALGO_TYPE_RNG` (opt-in):** Define `WOLFSSL_S32K3_RNG_DIRECT` to route
   `wc_RNG_GenerateBlock()` directly to HSE instead of wolfSSL's Hash-DRBG.
+- **`WC_ALGO_TYPE_HASH` (SHA-256, default):** Offloads `wc_Sha256` streaming
+  and one-shot hashing (`WOLFSSL_S32K3_SHA`, enabled automatically unless
+  `NO_SHA256` is set). Multi-update contexts export/import HSE stream state
+  between calls so streams are never held across updates, while single-call
+  finalizations take HSE's `ONE_PASS` fast path.
 - **Per-tuple runtime selection:** Registering the umbrella device also
-  registers six child devIds covering all `{DRG3, DRG4, PTG3} x {MU0, MU1}`
-  combinations so callers can pick an RNG class and MU instance per `WC_RNG`.
+  registers six RNG child devIds covering `{DRG3, DRG4, PTG3} x {MU0, MU1}`
+  and two SHA child devIds covering `{MU0, MU1}`.
 
 ### Building and required NXP headers
 
@@ -864,6 +874,7 @@ your embedded project alongside wolfCrypt core sources (compile both
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_mu_mt.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_rng.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_rng_api.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_hash.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_cryptocb.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_util.c`
 
@@ -898,9 +909,17 @@ the `#ifndef`-guarded shims in `user_settings.h`:
 Defining `WOLFSSL_S32` and `WOLFSSL_S32K3` automatically sets:
 `WOLF_CRYPTO_CB`, `WOLF_CRYPTO_CB_CMD`, `WOLF_CRYPTO_CB_FREE`,
 `WOLFSSL_CRYPT_HW_MUTEX 1`, `MAX_CRYPTO_DEVID_CALLBACKS 16`,
-`USE_WOLF_STRCASECMP`, `SINGLE_STREAM_HSE`, `WC_USE_DEVID 9`
-(`WOLFSSL_S32_DEVID`, unless `WC_NO_DEFAULT_DEVID` is defined), and
-`WOLFSSL_S32K3_TRNG` (unless `WC_NO_RNG` is defined). In addition, defining
+`USE_WOLF_STRCASECMP`, `SINGLE_STREAM_HSE`, and `WC_USE_DEVID 9`
+(`WOLFSSL_S32_DEVID`, unless `WC_NO_DEFAULT_DEVID` is defined). When no
+individual `WOLFSSL_S32K3_*` algorithm gate is defined explicitly, it also
+auto-enables `WOLFSSL_S32K3_TRNG` (unless `WC_NO_RNG` is defined) and
+`WOLFSSL_S32K3_SHA` (unless `NO_SHA256` or `WC_HSE_NO_ALLOC` is defined).
+Whenever `WOLFSSL_S32K3_SHA` is active, `WOLF_CRYPTO_CB_COPY` and
+`WOLFSSL_NO_HASH_RAW` are also forced. Defining any individual algorithm gate
+(for example `WOLFSSL_S32K3_SHA` alone or `WOLFSSL_S32K3_TRNG` alone) clears
+`WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS` so only the explicitly named gate(s) are
+enabled; define both `WOLFSSL_S32K3_TRNG` and `WOLFSSL_S32K3_SHA` to select
+both explicitly. In addition, defining
 `WOLFSSL_S32K3_PRINTF` maps `XPRINTF` to `wc_s32k3_printf` whenever `XPRINTF`
 is not already defined by the application.
 
@@ -950,19 +969,88 @@ if (ret == 0) {
   returns `ALREADY_E` and leaves the existing registration and child devIds
   intact and usable.
 
+#### SHA-256 offload usage and lifecycle
+
+With `WOLFSSL_S32K3_SHA` enabled (default unless `NO_SHA256` is set), plain
+`wc_InitSha256()` selects `WC_USE_DEVID` (`WOLFSSL_S32_DEVID` ->
+`WC_DEFAULT_SHA_MU`), or pass `WOLFSSL_S32K3_DEVID_SHA_MU0` / `_MU1` explicitly
+to `wc_InitSha256_ex()`:
+
+```c
+#include <wolfssl/wolfcrypt/sha256.h>
+#include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_cryptocb.h>
+
+wc_Sha256 sha;
+byte      digest[WC_SHA256_DIGEST_SIZE];
+int       ret;
+
+ret = wc_InitSha256_ex(&sha, NULL, WOLFSSL_S32_DEVID);
+if (ret == 0) {
+    ret = wc_Sha256Update(&sha, msg, msgLen);
+    if (ret == 0) {
+        ret = wc_Sha256Final(&sha, digest);
+    }
+    wc_Sha256Free(&sha);
+}
+```
+
+- **Heap cost and lifetime:** Messages `< 64` bytes stay in `sha.buffer` and
+  finalize via HSE `ONE_PASS` with zero per-context heap allocation (and
+  without claiming a streaming slot). On the
+  first full 64-byte block (and on every `wc_Sha256Copy()` /
+  `wc_Sha256GetHash()`
+  of a streamed context), the port allocates a `wc_HSE_Context_t` plus
+  `WC_MAX_STREAMING_CONTEXT_SIZE` (372 B) to persist HSE's exported stream
+  state across updates; each streaming update performs Import + Update + Export
+  round trips (requiring `HSE_SPT_STREAM_CTX_IMPORT_EXPORT` in the HSE
+  interface header) so hardware stream slots are never held idle. Call
+  `wc_Sha256Final()` or `wc_Sha256Free()` on every active HSE-backed SHA-256 /
+  HMAC context **before** `wc_S32K3_CryptoCb_UnRegisterDevice()` or
+  `wolfCrypt_Cleanup()` so `devCtx` is zeroized and freed cleanly. If a
+  non-NULL `heap` hint is passed to `wc_InitSha256_ex()`, it must remain valid
+  after `WC_TIMEOUT_E` until the quarantined channel is reclaimed (including
+  after `wc_Sha256Free()`).
+- **Fail-closed error handling (no SW fallback):** HSE, acquisition, or
+  allocation errors return `WC_HW_E`, `WC_TIMEOUT_E`, `MEMORY_E`, or
+  `BUFFER_E`. Any failed `wc_Sha256Update()` invalidates the context so
+  subsequent `Update`/`Final` calls fail closed with `WC_HW_E` instead of
+  returning a truncated digest. A failed `wc_Sha256Final()` leaves the
+  buffered/exported context intact so the caller may either retry `Final`
+  (once HSE recovers) or release it with `wc_Sha256Free()`.
+- **Offloaded vs. software/disabled entry points:** `wc_Sha256Update`,
+  `wc_Sha256Final`, `wc_Sha256Copy`, `wc_Sha256GetHash`, and `wc_Sha256Free`
+  (plus HMAC/HKDF/TLS SHA-256 on an HSE devId) route to HSE.
+  `WOLFSSL_NO_HASH_RAW` is forced because HSE keeps intermediate state in
+  opaque exported blobs rather than `sha256->digest[]`; direct callers must not
+  call `wc_Sha256FinalRaw()` on an HSE-backed context. SHA-224 and other
+  non-SHA-256 digests remain in software. Because `WOLFSSL_NO_HASH_RAW`
+  disables `Hmac_UpdateFinal_CT` for legacy TLS 1.0-1.2 MAC-then-encrypt CBC
+  suites (and HSE streaming updates add per-block MU round trips), prefer AEAD
+  suites (TLS 1.3 or AES-GCM/CCM), enable `HAVE_ENCRYPT_THEN_MAC`, or keep
+  SHA-256 in software (e.g., define `WOLFSSL_S32K3_TRNG` explicitly) when
+  serving MAC-then-encrypt CBC-SHA256 connections.
+- **`WC_HSE_NO_ALLOC` behaviour:** `WOLFSSL_S32K3_SHA` is incompatible with
+  `WC_HSE_NO_ALLOC` because streaming SHA allocates per-context state and
+  bounces port-owned outputs (`hashLen` and 372-byte stream contexts) for
+  timeout safety. `WOLFSSL_S32K3_SHA` is not auto-enabled when `WC_HSE_NO_ALLOC`
+  is defined, and forcing both triggers a compile-time `#error`.
+
 #### CryptoCB devId map
 
 - `WOLFSSL_S32_DEVID` (default: `9`): Umbrella HSE callback (dispatches RNG/SEED
-  to `WC_DEFAULT_RNG_DEVID`)
+  to `WC_DEFAULT_RNG_DEVID` and SHA-256 to `WC_DEFAULT_SHA_DEVID`)
 - `WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0` (default: `11`): HSE DRG.3 on MU0
 - `WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1` (default: `12`): HSE DRG.3 on MU1
 - `WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0` (default: `13`): HSE DRG.4 on MU0
 - `WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1` (default: `14`): HSE DRG.4 on MU1
 - `WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0` (default: `15`): HSE PTG.3 on MU0
 - `WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1` (default: `16`): HSE PTG.3 on MU1
+- `WOLFSSL_S32K3_DEVID_SHA_MU0` (default: `17`): HSE SHA-256 on MU0
+- `WOLFSSL_S32K3_DEVID_SHA_MU1` (default: `18`): HSE SHA-256 on MU1
 
 All devId macros are `#ifndef`-guarded in `hse_settings.h`. `WOLFSSL_S32_DEVID`
-must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` value.
+must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
+`WOLFSSL_S32K3_DEVID_SHA_*` value.
 
 ### Configuration macros
 
@@ -979,8 +1067,18 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` value.
 - `WC_DEFAULT_RNG_CLASS` (default: `WC_HSE_RNG_CLASS_PTG3_NUM`): Default RNG
   class (`WC_HSE_RNG_CLASS_DRG3_NUM`, `WC_HSE_RNG_CLASS_DRG4_NUM`, or
   `WC_HSE_RNG_CLASS_PTG3_NUM`)
-- `WC_DEFAULT_RNG_MU` (default: `0`): Default MU instance (`<
+- `WC_DEFAULT_RNG_MU` (default: `0`): Default MU instance for RNG (`<
   WC_HSE_NUM_MU_INSTANCES`)
+- `WC_DEFAULT_SHA_MU` (default: `0`): Default MU instance for SHA-256 (`<
+  WC_HSE_NUM_MU_INSTANCES`)
+- `WC_HSE_SHA_CHUNK_SIZE` (default: `2048U`): Max bytes per HSE SHA-256 update
+  chunk (`>= 64`; rounded down to a multiple of 64)
+- `WOLFSSL_S32K3_TRNG` (default: auto): Enable HSE TRNG/SEED offload
+  (auto-enabled unless `WC_NO_RNG` or another explicit `WOLFSSL_S32K3_*` gate is
+  defined; defining alone disables SHA offload)
+- `WOLFSSL_S32K3_SHA` (default: auto): Enable HSE SHA-256 offload (auto-enabled
+  unless `NO_SHA256`, `WC_HSE_NO_ALLOC`, or another explicit `WOLFSSL_S32K3_*`
+  gate is defined; defining alone disables TRNG/SEED offload)
 - `WOLFSSL_S32K3_RNG_DIRECT` (default: off): Route `WC_ALGO_TYPE_RNG` directly
   to HSE
 - `WOLFSSL_S32K3_AUTO_REGISTER` (default: off): Register HSE during
@@ -1029,8 +1127,9 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` value.
   safety)
 - `WC_HSE_NO_ALLOC` (default: off): Compile out heap output bounce path (all RNG
   HAL and CryptoCB RNG/SEED APIs use static 64-byte per-(MU, channel)
-  `WC_HSE_NC_ATTR` bounce slots); pair with `WC_HSE_ENABLE_SHARED_MEM` for fully
-  heap-free RNG/SEED operation, since descriptors otherwise use `XMALLOC`
+  `WC_HSE_NC_ATTR` bounce slots; incompatible with `WOLFSSL_S32K3_SHA`); pair
+  with `WC_HSE_ENABLE_SHARED_MEM` for fully heap-free RNG/SEED operation, since
+  descriptors otherwise use `XMALLOC`
 - `WC_HSE_NO_DFLASH_WAIT` (default: off): Skip Flash `MCRS.DONE` wait before
   NVM-touching HSE services
 - `WC_HSE_FLASH_MCRS_ADDR` / `_DONE` (default: `IP_FLASH->MCRS` /

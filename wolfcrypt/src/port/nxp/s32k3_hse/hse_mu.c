@@ -1037,4 +1037,320 @@ static void wc_HSE_DisableAllMuInterrupts(void)
     return;
 }
 
+#if defined(WOLFSSL_S32K3_SHA)
+/* =============================================================================
+ *  Streaming Context Export / Import (SHA-256)
+ * ===========================================================================*/
+
+uint32_t wc_HSE_ExportStreamContext_alloc_ex(uint8_t muInstance,
+                                             int8_t requestedCh,
+                                             uint8_t streamId,
+                                             uint8_t *pStreamContext,
+                                             void* heap)
+{
+    volatile wc_hseSrvDescriptor_t *srvDesc;
+    uint8_t *hseBuf;
+    uint32_t paddedSize = 0;
+    uint32_t response;
+    int      sendRet;
+
+    if (pStreamContext == NULL || streamId >= WC_HSE_STREAMS_PER_MU) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    hseBuf = (uint8_t*)wc_HSE_DmaAlloc(WC_MAX_STREAMING_CONTEXT_SIZE, heap,
+                                       &paddedSize);
+    if (hseBuf == NULL) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+    WC_HSE_CACHE_CLEAN(hseBuf, paddedSize);
+
+    srvDesc = wc_HSE_PrepareDescriptor_ex(
+        WC_HSE_SRV_ID_IMPORT_EXPORT_STREAM_CTX, muInstance, requestedCh, heap);
+    if (srvDesc == NULL) {
+        WC_HSE_BUFFER_CLEANUP_EX(hseBuf, WC_MAX_STREAMING_CONTEXT_SIZE, heap);
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    srvDesc->hseSrv.importExportStreamCtx.operation =
+        WC_HSE_EXPORT_STREAMING_CONTEXT;
+    srvDesc->hseSrv.importExportStreamCtx.streamId    = streamId;
+    srvDesc->hseSrv.importExportStreamCtx.reserved[0] = 0;
+    srvDesc->hseSrv.importExportStreamCtx.reserved[1] = 0;
+    srvDesc->hseSrv.importExportStreamCtx.pStreamContext =
+        (uint32_t)(uintptr_t)hseBuf;
+
+    sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
+                                        (wc_hseSrvDescriptor_t*)srvDesc,
+                                        &response);
+    if (sendRet != 0) {
+        if (response == WC_HSE_SRV_RSP_TIMEOUT) {
+            wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc, hseBuf,
+                                     WC_MAX_STREAMING_CONTEXT_SIZE, heap);
+        }
+        else {
+            wc_HSE_Cleanup_ex(srvDesc, heap);
+            WC_HSE_BUFFER_CLEANUP_EX(hseBuf, WC_MAX_STREAMING_CONTEXT_SIZE,
+                                    heap);
+        }
+        return response;
+    }
+
+    WC_HSE_CACHE_INVALIDATE(hseBuf, WC_MAX_STREAMING_CONTEXT_SIZE);
+    XMEMCPY(pStreamContext, hseBuf, WC_MAX_STREAMING_CONTEXT_SIZE);
+    wc_HSE_Cleanup_ex(srvDesc, heap);
+    WC_HSE_BUFFER_CLEANUP_EX(hseBuf, WC_MAX_STREAMING_CONTEXT_SIZE, heap);
+    return response;
+}
+
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+uint32_t wc_HSE_ExportStreamContext_native_ex(uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              uint8_t streamId,
+                                              uint8_t *pStreamContext,
+                                              void* heap)
+{
+#if defined(WC_HSE_STRICT_CACHE_ALIGN) && \
+    ((WC_MAX_STREAMING_CONTEXT_SIZE) % (WC_HSE_CACHE_LINE_BYTES) != 0U)
+    /* Fixed context size is not cache-line aligned; force bounce path. */
+    (void)muInstance;
+    (void)requestedCh;
+    (void)streamId;
+    (void)pStreamContext;
+    (void)heap;
+    return WC_HSE_SRV_RSP_INVALID_PARAM;
+#else
+    volatile wc_hseSrvDescriptor_t *srvDesc;
+    uint32_t response;
+    int      sendRet;
+
+    if (pStreamContext == NULL || streamId >= WC_HSE_STREAMS_PER_MU ||
+        !wc_HSE_CanDma(pStreamContext, WC_MAX_STREAMING_CONTEXT_SIZE)) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    srvDesc = wc_HSE_PrepareDescriptor_ex(
+        WC_HSE_SRV_ID_IMPORT_EXPORT_STREAM_CTX, muInstance, requestedCh, heap);
+    if (srvDesc == NULL) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    srvDesc->hseSrv.importExportStreamCtx.operation =
+        WC_HSE_EXPORT_STREAMING_CONTEXT;
+    srvDesc->hseSrv.importExportStreamCtx.streamId    = streamId;
+    srvDesc->hseSrv.importExportStreamCtx.reserved[0] = 0;
+    srvDesc->hseSrv.importExportStreamCtx.reserved[1] = 0;
+    srvDesc->hseSrv.importExportStreamCtx.pStreamContext =
+        (uint32_t)(uintptr_t)pStreamContext;
+
+    WC_HSE_CACHE_CLEAN(pStreamContext, WC_MAX_STREAMING_CONTEXT_SIZE);
+    sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
+                                        (wc_hseSrvDescriptor_t*)srvDesc,
+                                        &response);
+    if (sendRet != 0) {
+        if (response == WC_HSE_SRV_RSP_TIMEOUT) {
+            wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc,
+                                     NULL, 0U, heap);
+        }
+        else {
+            wc_HSE_Cleanup_ex(srvDesc, heap);
+        }
+        return response;
+    }
+
+    WC_HSE_CACHE_INVALIDATE(pStreamContext, WC_MAX_STREAMING_CONTEXT_SIZE);
+    wc_HSE_Cleanup_ex(srvDesc, heap);
+    return response;
+#endif
+}
+#endif /* WC_HSE_ZERO_COPY_ENABLED */
+
+uint32_t wc_HSE_ExportStreamContext_ex(uint8_t muInstance, int8_t requestedCh,
+                                       uint8_t streamId,
+                                       uint8_t *pStreamContext, void* heap)
+{
+    if (pStreamContext == NULL || streamId >= WC_HSE_STREAMS_PER_MU) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+    if (wc_HSE_CanDma(pStreamContext, WC_MAX_STREAMING_CONTEXT_SIZE)) {
+        return wc_HSE_ExportStreamContext_native_ex(muInstance, requestedCh,
+                                                    streamId, pStreamContext,
+                                                    heap);
+    }
+#endif
+    return wc_HSE_ExportStreamContext_alloc_ex(muInstance, requestedCh,
+                                               streamId, pStreamContext, heap);
+}
+
+uint32_t wc_HSE_ExportStreamContext(uint8_t streamId, uint8_t *pStreamContext)
+{
+    int8_t   channel;
+    int      acqRet;
+    uint32_t ret;
+
+    if (wc_HSE_Init() == 0U) {
+        return WC_HSE_SRV_RSP_GENERAL_ERROR;
+    }
+    acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
+                                  &channel);
+    if (acqRet != 0) {
+        return (uint32_t)acqRet;
+    }
+    ret = wc_HSE_ExportStreamContext_ex(WC_HSE_MU_DEFAULT, channel,
+                                        streamId, pStreamContext, NULL);
+    wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
+    return ret;
+}
+
+uint32_t wc_HSE_ImportStreamContext_alloc_ex(uint8_t muInstance,
+                                             int8_t requestedCh,
+                                             uint8_t streamId,
+                                             const uint8_t *pStreamContext,
+                                             void* heap)
+{
+    volatile wc_hseSrvDescriptor_t *srvDesc;
+    uint8_t *hseBuf;
+    uint32_t paddedSize = 0;
+    uint32_t response;
+    int      sendRet;
+
+    if (pStreamContext == NULL || streamId >= WC_HSE_STREAMS_PER_MU) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    hseBuf = (uint8_t*)wc_HSE_DmaAlloc(WC_MAX_STREAMING_CONTEXT_SIZE, heap,
+                                       &paddedSize);
+    if (hseBuf == NULL) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+    XMEMCPY(hseBuf, pStreamContext, WC_MAX_STREAMING_CONTEXT_SIZE);
+    WC_HSE_CACHE_CLEAN(hseBuf, paddedSize);
+
+    srvDesc = wc_HSE_PrepareDescriptor_ex(
+        WC_HSE_SRV_ID_IMPORT_EXPORT_STREAM_CTX, muInstance, requestedCh, heap);
+    if (srvDesc == NULL) {
+        WC_HSE_BUFFER_CLEANUP_EX(hseBuf, WC_MAX_STREAMING_CONTEXT_SIZE, heap);
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    srvDesc->hseSrv.importExportStreamCtx.operation =
+        WC_HSE_IMPORT_STREAMING_CONTEXT;
+    srvDesc->hseSrv.importExportStreamCtx.streamId    = streamId;
+    srvDesc->hseSrv.importExportStreamCtx.reserved[0] = 0;
+    srvDesc->hseSrv.importExportStreamCtx.reserved[1] = 0;
+    srvDesc->hseSrv.importExportStreamCtx.pStreamContext =
+        (uint32_t)(uintptr_t)hseBuf;
+
+    sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
+                                        (wc_hseSrvDescriptor_t*)srvDesc,
+                                        &response);
+    if (sendRet != 0 && response == WC_HSE_SRV_RSP_TIMEOUT) {
+        wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc, hseBuf,
+                                 WC_MAX_STREAMING_CONTEXT_SIZE, heap);
+        return response;
+    }
+
+    wc_HSE_Cleanup_ex(srvDesc, heap);
+    WC_HSE_BUFFER_CLEANUP_EX(hseBuf, WC_MAX_STREAMING_CONTEXT_SIZE, heap);
+    return response;
+}
+
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+uint32_t wc_HSE_ImportStreamContext_native_ex(uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              uint8_t streamId,
+                                              const uint8_t *pStreamContext,
+                                              void* heap)
+{
+#if defined(WC_HSE_STRICT_CACHE_ALIGN) && \
+    ((WC_MAX_STREAMING_CONTEXT_SIZE) % (WC_HSE_CACHE_LINE_BYTES) != 0U)
+    /* Fixed context size is not cache-line aligned; force bounce path. */
+    (void)muInstance;
+    (void)requestedCh;
+    (void)streamId;
+    (void)pStreamContext;
+    (void)heap;
+    return WC_HSE_SRV_RSP_INVALID_PARAM;
+#else
+    volatile wc_hseSrvDescriptor_t *srvDesc;
+    uint32_t response;
+    int      sendRet;
+
+    if (pStreamContext == NULL || streamId >= WC_HSE_STREAMS_PER_MU ||
+        !wc_HSE_CanDma(pStreamContext, WC_MAX_STREAMING_CONTEXT_SIZE)) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    srvDesc = wc_HSE_PrepareDescriptor_ex(
+        WC_HSE_SRV_ID_IMPORT_EXPORT_STREAM_CTX, muInstance, requestedCh, heap);
+    if (srvDesc == NULL) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    srvDesc->hseSrv.importExportStreamCtx.operation =
+        WC_HSE_IMPORT_STREAMING_CONTEXT;
+    srvDesc->hseSrv.importExportStreamCtx.streamId    = streamId;
+    srvDesc->hseSrv.importExportStreamCtx.reserved[0] = 0;
+    srvDesc->hseSrv.importExportStreamCtx.reserved[1] = 0;
+    srvDesc->hseSrv.importExportStreamCtx.pStreamContext =
+        (uint32_t)(uintptr_t)pStreamContext;
+
+    WC_HSE_CACHE_CLEAN(pStreamContext, WC_MAX_STREAMING_CONTEXT_SIZE);
+    sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
+                                        (wc_hseSrvDescriptor_t*)srvDesc,
+                                        &response);
+    if (sendRet != 0 && response == WC_HSE_SRV_RSP_TIMEOUT) {
+        wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc,
+                                 NULL, 0U, heap);
+        return response;
+    }
+
+    wc_HSE_Cleanup_ex(srvDesc, heap);
+    return response;
+#endif
+}
+#endif /* WC_HSE_ZERO_COPY_ENABLED */
+
+uint32_t wc_HSE_ImportStreamContext_ex(uint8_t muInstance, int8_t requestedCh,
+                                       uint8_t streamId,
+                                       const uint8_t *pStreamContext,
+                                       void* heap)
+{
+    if (pStreamContext == NULL || streamId >= WC_HSE_STREAMS_PER_MU) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+    if (wc_HSE_CanDma(pStreamContext, WC_MAX_STREAMING_CONTEXT_SIZE)) {
+        return wc_HSE_ImportStreamContext_native_ex(muInstance, requestedCh,
+                                                    streamId, pStreamContext,
+                                                    heap);
+    }
+#endif
+    return wc_HSE_ImportStreamContext_alloc_ex(muInstance, requestedCh,
+                                               streamId, pStreamContext, heap);
+}
+
+uint32_t wc_HSE_ImportStreamContext(uint8_t streamId,
+                                    const uint8_t *pStreamContext)
+{
+    int8_t   channel;
+    int      acqRet;
+    uint32_t ret;
+
+    if (wc_HSE_Init() == 0U) {
+        return WC_HSE_SRV_RSP_GENERAL_ERROR;
+    }
+    acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
+                                  &channel);
+    if (acqRet != 0) {
+        return (uint32_t)acqRet;
+    }
+    ret = wc_HSE_ImportStreamContext_ex(WC_HSE_MU_DEFAULT, channel,
+                                        streamId, pStreamContext, NULL);
+    wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
+    return ret;
+}
+#endif /* WOLFSSL_S32K3_SHA */
+
 #endif /* WOLFSSL_S32 && WOLFSSL_S32K3 */

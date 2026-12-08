@@ -123,8 +123,8 @@ WC_HSE_API int wc_hse_context_init(wc_HSE_Context_t** hseCtx,
 WC_HSE_API int wc_hse_context_free(wc_HSE_Context_t* hseCtx);
 #endif
 
-/* Hash streaming context allocation state (reserved for future HSE hash
- * offload backends). */
+/* Legacy hash streaming context allocation marker kept for source
+ * compatibility (SHA-256 tracks HSE ownership via devCtx != NULL). */
 enum WcHashAllocHse {
     WC_HASH_HSE_NOT_ALLOC = 0, /* No HSE internal streaming buffer allocated */
     WC_HASH_HSE_ALLOC     = 1  /* HSE internal streaming buffer allocated */
@@ -160,8 +160,58 @@ enum WcHashAllocHse {
     #undef WC_S32_CRYPTOCB_RNG
 #endif
 
-/* CryptoCB COPY/FREE placeholder hooks (return CRYPTOCB_UNAVAILABLE until
- * stateful HSE algorithm backends attach per-object contexts). */
+/* SHA-256 CryptoCB/streaming API (devId != INVALID_DEVID). Returns 0 or wolf
+ * err; failed Update poisons ctx; non-NULL heap must outlive WC_TIMEOUT_E. */
+#if defined(WOLFSSL_S32K3_SHA)
+    #ifdef __cplusplus
+        }  /* extern "C" */
+    #endif
+    #include <wolfssl/wolfcrypt/sha256.h>
+    #ifdef __cplusplus
+        extern "C" {
+    #endif
+    #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
+        /* Default-MU SHA-256 CryptoCB handler (WC_DEFAULT_SHA_DEVID). */
+        WC_HSE_API int wc_S32K3_CryptoCb_Sha(wc_CryptoInfo* info);
+        #define WC_S32_CRYPTOCB_SHA wc_S32K3_CryptoCb_Sha
+
+        /* Deep-copy (frees dst first) and release (frees devCtx only, returns
+         * 0) helpers for HSE-backed wc_Sha256 streaming contexts. */
+        WC_HSE_API int wc_s32k3_sha256_copy(wc_Sha256* src, wc_Sha256* dst);
+        WC_HSE_API int wc_s32k3_sha256_free(wc_Sha256* sha256);
+
+        /* Auto-init/acquire streaming update & final on WC_DEFAULT_SHA_MU. */
+        WC_HSE_API int wc_s32k3_sha256_update(wc_Sha256* sha256,
+                                              const unsigned char* data,
+                                              unsigned int len);
+        WC_HSE_API int wc_s32k3_sha256_final(wc_Sha256* sha256,
+                                             unsigned char* hash);
+
+        /* Streaming update & final on caller-owned (mu, channel, streamId):
+         * acquire stream before channel, release channel before stream. */
+        WC_HSE_API int wc_s32k3_sha256_update_ex(wc_Sha256* sha256,
+                                                 const unsigned char* data,
+                                                 unsigned int len, uint8_t mu,
+                                                 int8_t channel,
+                                                 int8_t streamId);
+        WC_HSE_API int wc_s32k3_sha256_final_ex(wc_Sha256* sha256,
+                                                unsigned char* hash,
+                                                uint8_t mu, int8_t channel,
+                                                int8_t streamId);
+
+        /* Per-MU SHA-256 CryptoCB handler (SHA_MU0/_MU1; handles HASH, COPY,
+         * FREE) and child-devId register/unregister (atomic rollback). */
+        WC_HSE_API int wc_S32K3_CryptoCb_ShaPerMU(int devId,
+                                                  wc_CryptoInfo* info,
+                                                  void* ctx);
+        WC_HSE_API int wc_S32K3_RegisterShaDevices(void);
+        WC_HSE_API void wc_S32K3_UnRegisterShaDevices(void);
+    #endif
+#else
+    #undef WC_S32_CRYPTOCB_SHA
+#endif
+
+/* CryptoCB COPY/FREE lifecycle handlers for stateful HSE contexts. */
 #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
 #if defined(WOLF_CRYPTO_CB_COPY)
     WC_HSE_API int wc_S32K3_CryptoCb_Copy(wc_CryptoInfo* info);

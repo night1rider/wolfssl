@@ -104,9 +104,15 @@ WC_HSE_LOCAL int wc_HSE_CanDma(const void *p, uint32_t len);
 #define WC_HSE_IS_BOUNCE(b)             ((void)(b), 1)
 #endif
 
+/* Allocate a 32B-aligned, cache-line-padded DMA bounce buffer from XMALLOC.
+ * Stores the padded byte length in *outPaddedSize when non-NULL; returns NULL
+ * on overflow or OOM. Free with wc_HSE_BufferCleanup_ex(). */
+WC_HSE_LOCAL void* wc_HSE_DmaAlloc(uint32_t size, void* heap,
+                                   uint32_t* outPaddedSize);
+
 /* Zeroize totalLen bytes (skipped if totalLen == 0), clean D-cache lines back
  * to SRAM, and free a cache-line-aligned bounce buffer allocated by
- * wc_HSE_BufferSetup_ex(). Safe on NULL hseBuf. */
+ * wc_HSE_DmaAlloc() or wc_HSE_BufferSetup_ex(). Safe on NULL hseBuf. */
 #define WC_HSE_BUFFER_CLEANUP_EX(hseBuf, totalLen, heap) \
     wc_HSE_DmaFree((hseBuf), (totalLen), (heap))
 

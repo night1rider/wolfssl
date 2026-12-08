@@ -55,20 +55,20 @@ WC_HSE_API void wc_HSE_DeInit(void);
 WC_HSE_API unsigned int wc_HSE_IsInitialized(void);
 #endif /* BUILDING_WOLFSSL || WC_HSE_PUBLIC */
 
-/* Generic CryptoCB dispatcher for NXP S32K3 HSE (umbrella devId; REGISTER
- * rejects WOLFSSL_S32K3_DEVID_RNG_* child devIds with BAD_FUNC_ARG).
- * Returns 0, CRYPTOCB_UNAVAILABLE, or a negative wolfCrypt error code. */
+/* Generic CryptoCB dispatcher for NXP S32K3 HSE (umbrella devId; routes RNG,
+ * SEED, SHA-256 HASH/COPY/FREE; REGISTER rejects child devIds with
+ * BAD_FUNC_ARG). Returns 0, CRYPTOCB_UNAVAILABLE, or a wolfCrypt error. */
 WOLFSSL_API int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg,
                                 void* ctx);
 
-/* Register umbrella S32K3 HSE device + child RNG devIds (atomic rollback).
- * INVALID_DEVID selects WOLFSSL_S32_DEVID; child devIds return BAD_FUNC_ARG.
- * Returns 0, ALREADY_E, WC_HW_E, BUFFER_E, or BAD_FUNC_ARG. */
+/* Register umbrella S32K3 HSE device + enabled RNG/SHA child devIds (atomic
+ * rollback on collision -> ALREADY_E). INVALID_DEVID selects WOLFSSL_S32_DEVID;
+ * child RNG/SHA devIds return BAD_FUNC_ARG. */
 WOLFSSL_API int wc_S32K3_CryptoCb_RegisterDevice(int devId);
 
-/* Unregister umbrella S32K3 HSE device + child RNG devIds and sweep completed
- * quarantined MU channels. INVALID_DEVID selects WOLFSSL_S32_DEVID; child
- * devIds are ignored as a no-op. */
+/* Unregister umbrella + enabled RNG/SHA child devIds and sweep quarantined
+ * channels (finalize/free live HSE contexts first). INVALID_DEVID selects
+ * WOLFSSL_S32_DEVID; child devIds are ignored as a no-op. */
 WOLFSSL_API void wc_S32K3_CryptoCb_UnRegisterDevice(int devId);
 
 #ifdef __cplusplus

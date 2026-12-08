@@ -197,6 +197,25 @@ typedef struct wc_HSE_Context wc_HSE_Context_t;
     #error "WC_HSE_NUM_MU_INSTANCES must be 1 or 2"
 #endif
 
+/* Verify MAX_CRYPTO_DEVID_CALLBACKS holds umbrella + enabled child devIds. */
+#if defined(WOLFSSL_S32K3_TRNG) && defined(WOLFSSL_S32K3_SHA)
+    #if MAX_CRYPTO_DEVID_CALLBACKS < (1 + 4 * WC_HSE_NUM_MU_INSTANCES)
+        #error "MAX_CRYPTO_DEVID_CALLBACKS too small for HSE RNG+SHA devIds"
+    #endif
+#elif defined(WOLFSSL_S32K3_TRNG)
+    #if MAX_CRYPTO_DEVID_CALLBACKS < (1 + 3 * WC_HSE_NUM_MU_INSTANCES)
+        #error "MAX_CRYPTO_DEVID_CALLBACKS too small for HSE RNG devIds"
+    #endif
+#elif defined(WOLFSSL_S32K3_SHA)
+    #if MAX_CRYPTO_DEVID_CALLBACKS < (1 + WC_HSE_NUM_MU_INSTANCES)
+        #error "MAX_CRYPTO_DEVID_CALLBACKS too small for HSE SHA devIds"
+    #endif
+#else
+    #if MAX_CRYPTO_DEVID_CALLBACKS < 1
+        #error "MAX_CRYPTO_DEVID_CALLBACKS must be at least 1"
+    #endif
+#endif
+
 /* Number of channels per MU instance (4 per hal_nxp S32K344_MU.h MU_TR_COUNT
  * and nxp-mcuxpresso/ele_hseb hse_b_config.h; valid range: 2..7 so cache-line
  * padding arrays in hse_mu.c keep a positive size). */
@@ -461,8 +480,13 @@ typedef enum {
 #define WC_HSE_SRV_ID_SYM_CIPHER               HSE_SRV_ID_SYM_CIPHER
 #define WC_HSE_SRV_ID_AEAD                     HSE_SRV_ID_AEAD
 #define WC_HSE_SRV_ID_KEY_DERIVE               HSE_SRV_ID_KEY_DERIVE
-#define WC_HSE_SRV_ID_IMPORT_EXPORT_STREAM_CTX \
-    HSE_SRV_ID_IMPORT_EXPORT_STREAM_CTX
+#ifdef HSE_SPT_STREAM_CTX_IMPORT_EXPORT
+    #define WC_HSE_SRV_ID_IMPORT_EXPORT_STREAM_CTX \
+        HSE_SRV_ID_IMPORT_EXPORT_STREAM_CTX
+#endif
+#if defined(WOLFSSL_S32K3_SHA) && !defined(HSE_SPT_STREAM_CTX_IMPORT_EXPORT)
+    #error "WOLFSSL_S32K3_SHA requires HSE_SPT_STREAM_CTX_IMPORT_EXPORT"
+#endif
 #define WC_HSE_SRV_ID_EXPORT_KEY               HSE_SRV_ID_EXPORT_KEY
 #define WC_HSE_SRV_ID_KEY_GENERATE             HSE_SRV_ID_KEY_GENERATE
 #define WC_HSE_SRV_ID_GET_KEY_INFO             HSE_SRV_ID_GET_KEY_INFO
@@ -523,9 +547,16 @@ typedef enum {
 #define WC_HSE_ACCESS_MODE_UPDATE          HSE_ACCESS_MODE_UPDATE
 #define WC_HSE_ACCESS_MODE_FINISH          HSE_ACCESS_MODE_FINISH
 
-#define WC_MAX_STREAMING_CONTEXT_SIZE      MAX_STREAMING_CONTEXT_SIZE
-#define WC_HSE_IMPORT_STREAMING_CONTEXT    HSE_IMPORT_STREAMING_CONTEXT
-#define WC_HSE_EXPORT_STREAMING_CONTEXT    HSE_EXPORT_STREAMING_CONTEXT
+#define WC_HSE_HASH_ACCESS_ONE_PASS        WC_HSE_ACCESS_MODE_ONE_PASS
+#define WC_HSE_HASH_ACCESS_START           WC_HSE_ACCESS_MODE_START
+#define WC_HSE_HASH_ACCESS_UPDATE          WC_HSE_ACCESS_MODE_UPDATE
+#define WC_HSE_HASH_ACCESS_FINISH          WC_HSE_ACCESS_MODE_FINISH
+
+#ifdef HSE_SPT_STREAM_CTX_IMPORT_EXPORT
+    #define WC_MAX_STREAMING_CONTEXT_SIZE      MAX_STREAMING_CONTEXT_SIZE
+    #define WC_HSE_IMPORT_STREAMING_CONTEXT    HSE_IMPORT_STREAMING_CONTEXT
+    #define WC_HSE_EXPORT_STREAMING_CONTEXT    HSE_EXPORT_STREAMING_CONTEXT
+#endif
 #define WC_HSE_SGT_OPTION_NONE             HSE_SGT_OPTION_NONE
 
 /* Key catalog & 7-byte id[] layout for wolfCrypt key objects:
@@ -654,9 +685,9 @@ WC_HSE_API int wc_HSE_SendServiceRequest(uint8_t muInstance,
  * quarantined). */
 WC_HSE_API void wc_HSE_AbandonChannel(uint8_t muInstance, int8_t channel);
 
-/* Acquire/release an HSE streaming slot (0..WC_HSE_STREAMS_PER_MU-1).
- * Bounded FIFO queue in MT (returns 0, BAD_FUNC_ARG, BAD_MUTEX_E, WC_HW_E);
- * single-lock slot table under WC_HSE_SINGLE_THREADED. */
+/* Acquire/release HSE stream (0..WC_HSE_STREAMS_PER_MU-1); returns 0,
+ * BAD_FUNC_ARG, WC_HW_E (exhausted), or BAD_MUTEX_E (MT). Acquire stream
+ * before channel, release in reverse; pair every acquire with release. */
 WC_HSE_API int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId);
 WC_HSE_API void wc_HSE_ReleaseStream(uint8_t muInstance, int8_t streamId);
 
@@ -923,6 +954,195 @@ WC_HSE_API uint32_t wc_HSE_GetRandom_MostSecure_native(uint8_t *pOutput,
                                                     uint32_t numBytes);
 #endif
 #endif /* WOLFSSL_S32K3_TRNG && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
+
+/* =============================================================================
+ *  HASH (SHA) & Streaming Context Export/Import
+ * ===========================================================================*/
+#define WC_HSE_HASH_ALGO_NULL              HSE_HASH_ALGO_NULL
+#define WC_HSE_HASH_ALGO_SHA_1             HSE_HASH_ALGO_SHA_1
+#define WC_HSE_HASH_ALGO_SHA2_224          HSE_HASH_ALGO_SHA2_224
+#define WC_HSE_HASH_ALGO_SHA2_256          HSE_HASH_ALGO_SHA2_256
+#define WC_HSE_HASH_ALGO_SHA2_384          HSE_HASH_ALGO_SHA2_384
+#define WC_HSE_HASH_ALGO_SHA2_512          HSE_HASH_ALGO_SHA2_512
+#define WC_HSE_HASH_MAX_DIGEST_SIZE        64U
+
+#ifndef WC_DEFAULT_SHA_MU
+    #define WC_DEFAULT_SHA_MU              WC_HSE_MU_DEFAULT
+#endif
+#if (WC_DEFAULT_SHA_MU < 0) || (WC_DEFAULT_SHA_MU >= WC_HSE_NUM_MU_INSTANCES)
+    #error "WC_DEFAULT_SHA_MU must be < WC_HSE_NUM_MU_INSTANCES"
+#endif
+#if (WC_DEFAULT_SHA_MU == 0)
+    #define WC_DEFAULT_SHA_DEVID           WOLFSSL_S32K3_DEVID_SHA_MU0
+#elif (WC_DEFAULT_SHA_MU == 1)
+    #define WC_DEFAULT_SHA_DEVID           WOLFSSL_S32K3_DEVID_SHA_MU1
+#else
+    #error "Unsupported WC_DEFAULT_SHA_MU value"
+#endif
+
+#if defined(WOLFSSL_S32K3_SHA) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
+/* Low-level HSE Hash HAL: *_ex takes caller-owned (mu, ch); non-_ex auto-inits
+ * on WC_HSE_MU_DEFAULT; _alloc bounces; _native is zero-copy. Returns HSE
+ * status, WC_HSE_SRV_RSP_TIMEOUT (channel quarantined), or (uint32_t)wc err. */
+/* Start a streaming hash; streamId MUST come from wc_HSE_AcquireStream(). */
+WC_HSE_API uint32_t wc_HSE_Hash_Start_ex(uint8_t muInstance, int8_t requestedCh,
+                                         uint8_t hashAlgo, uint8_t streamId,
+                                         void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_Start(uint8_t hashAlgo, uint8_t streamId);
+WC_HSE_API uint32_t wc_HSE_Hash_Start_alloc_ex(uint8_t muInstance,
+                                               int8_t requestedCh,
+                                               uint8_t hashAlgo,
+                                               uint8_t streamId, void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_Start_alloc(uint8_t hashAlgo, uint8_t streamId);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_Hash_Start_native_ex(uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t hashAlgo,
+                                                uint8_t streamId, void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_Start_native(uint8_t hashAlgo,
+                                             uint8_t streamId);
+#endif
+
+/* Feed input bytes to an active stream (rejects pInput == NULL, inputLen == 0,
+ * or streamId >= WC_HSE_STREAMS_PER_MU with WC_HSE_SRV_RSP_INVALID_PARAM). */
+WC_HSE_API uint32_t wc_HSE_Hash_Update_ex(uint8_t muInstance,
+                                          int8_t requestedCh, uint8_t streamId,
+                                          const uint8_t *pInput,
+                                          uint32_t inputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_Update(uint8_t streamId, const uint8_t *pInput,
+                                       uint32_t inputLen);
+WC_HSE_API uint32_t wc_HSE_Hash_Update_alloc_ex(uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t streamId,
+                                                const uint8_t *pInput,
+                                                uint32_t inputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_Update_alloc(uint8_t streamId,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_Hash_Update_native_ex(uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 uint8_t streamId,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_Update_native(uint8_t streamId,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen);
+#endif
+
+/* Finish/OnePass: pHashLen is in/out (non-NULL, >0; clamped to 64 B on _alloc).
+ * _native rejects under WC_HSE_STRICT_CACHE_ALIGN; on timeout _native callers
+ * own output-buffer lifetime until channel reclaim. */
+WC_HSE_API uint32_t wc_HSE_Hash_Finish_ex(uint8_t muInstance,
+                                          int8_t requestedCh, uint8_t streamId,
+                                          const uint8_t *pInput,
+                                          uint32_t inputLen, uint8_t *pHash,
+                                          uint32_t *pHashLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_Finish(uint8_t streamId, const uint8_t *pInput,
+                                       uint32_t inputLen, uint8_t *pHash,
+                                       uint32_t *pHashLen);
+WC_HSE_API uint32_t wc_HSE_Hash_Finish_alloc_ex(uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t streamId,
+                                                const uint8_t *pInput,
+                                                uint32_t inputLen,
+                                                uint8_t *pHash,
+                                                uint32_t *pHashLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_Finish_alloc(uint8_t streamId,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen, uint8_t *pHash,
+                                             uint32_t *pHashLen);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_Hash_Finish_native_ex(uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 uint8_t streamId,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pHash,
+                                                 uint32_t *pHashLen,
+                                                 void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_Finish_native(uint8_t streamId,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen, uint8_t *pHash,
+                                              uint32_t *pHashLen);
+#endif
+
+WC_HSE_API uint32_t wc_HSE_Hash_OnePass_ex(uint8_t muInstance,
+                                           int8_t requestedCh,
+                                           const uint8_t *pInput,
+                                           uint32_t inputLen, uint8_t *pHash,
+                                           uint32_t *pHashLen, uint8_t hashAlgo,
+                                           void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_OnePass(const uint8_t *pInput,
+                                        uint32_t inputLen, uint8_t *pHash,
+                                        uint32_t *pHashLen, uint8_t hashAlgo);
+WC_HSE_API uint32_t wc_HSE_Hash_OnePass_alloc_ex(uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pHash,
+                                                 uint32_t *pHashLen,
+                                                 uint8_t hashAlgo, void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_OnePass_alloc(const uint8_t *pInput,
+                                              uint32_t inputLen, uint8_t *pHash,
+                                              uint32_t *pHashLen,
+                                              uint8_t hashAlgo);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_Hash_OnePass_native_ex(uint8_t muInstance,
+                                                  int8_t requestedCh,
+                                                  const uint8_t *pInput,
+                                                  uint32_t inputLen,
+                                                  uint8_t *pHash,
+                                                  uint32_t *pHashLen,
+                                                  uint8_t hashAlgo, void* heap);
+WC_HSE_API uint32_t wc_HSE_Hash_OnePass_native(const uint8_t *pInput,
+                                               uint32_t inputLen,
+                                               uint8_t *pHash,
+                                               uint32_t *pHashLen,
+                                               uint8_t hashAlgo);
+#endif
+#endif /* WOLFSSL_S32K3_SHA && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
+
+#if defined(WOLFSSL_S32K3_SHA) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
+/* Export/import HSE streaming state (WC_MAX_STREAMING_CONTEXT_SIZE B). _native
+ * rejects under WC_HSE_STRICT_CACHE_ALIGN; on timeout _native callers own the
+ * context buffer until channel reclaim. streamId from wc_HSE_AcquireStream. */
+WC_HSE_API uint32_t wc_HSE_ExportStreamContext_ex(uint8_t muInstance,
+                                                  int8_t requestedCh,
+                                                  uint8_t streamId,
+                                                  uint8_t *pStreamContext,
+                                                  void* heap);
+WC_HSE_API uint32_t wc_HSE_ExportStreamContext(uint8_t streamId,
+                                               uint8_t *pStreamContext);
+WC_HSE_API uint32_t wc_HSE_ExportStreamContext_alloc_ex(uint8_t muInstance,
+                                                        int8_t requestedCh,
+                                                        uint8_t streamId,
+                                                        uint8_t *pStreamContext,
+                                                        void* heap);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_ExportStreamContext_native_ex(
+    uint8_t muInstance, int8_t requestedCh, uint8_t streamId,
+    uint8_t *pStreamContext, void* heap);
+#endif
+
+WC_HSE_API uint32_t wc_HSE_ImportStreamContext_ex(uint8_t muInstance,
+                                                  int8_t requestedCh,
+                                                  uint8_t streamId,
+                                                  const uint8_t *pStreamContext,
+                                                  void* heap);
+WC_HSE_API uint32_t wc_HSE_ImportStreamContext(uint8_t streamId,
+                                               const uint8_t *pStreamContext);
+WC_HSE_API uint32_t wc_HSE_ImportStreamContext_alloc_ex(
+    uint8_t muInstance, int8_t requestedCh, uint8_t streamId,
+    const uint8_t *pStreamContext, void* heap);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_ImportStreamContext_native_ex(
+    uint8_t muInstance, int8_t requestedCh, uint8_t streamId,
+    const uint8_t *pStreamContext, void* heap);
+#endif
+#endif /* WOLFSSL_S32K3_SHA && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
 
 #ifdef __cplusplus
 }

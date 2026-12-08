@@ -63,9 +63,8 @@
     #define WOLF_CRYPTO_CB_CMD
 #endif
 
-/* Free notifications (WC_ALGO_TYPE_FREE) reserved so stateful HSE backends
- * can release per-object device state at teardown (returns
- * CRYPTOCB_UNAVAILABLE for RNG-only builds). */
+/* Free notifications (WC_ALGO_TYPE_FREE) let stateful HSE backends (e.g.
+ * SHA-256 streaming) release per-object devCtx at teardown. */
 #ifndef WOLF_CRYPTO_CB_FREE
     #define WOLF_CRYPTO_CB_FREE
 #endif
@@ -85,7 +84,7 @@
 /* S32K3 Specific Settings */
 #ifdef WOLFSSL_S32K3
 
-/* Reserved for future streaming hash/cipher backends (single-stream). */
+/* Single-stream mode for stateful HSE streaming backends (e.g. SHA-256). */
 #ifndef SINGLE_STREAM_HSE
     #define SINGLE_STREAM_HSE
 #endif
@@ -118,7 +117,7 @@
 #endif
 
 /* Algorithm selection: define WOLFSSL_S32K3 for all supported HSE algos
- * (currently TRNG/SEED), or define WOLFSSL_S32K3_TRNG / WC_NO_RNG explicitly.
+ * (TRNG/SEED, SHA-256), or define specific WOLFSSL_S32K3_* gates explicitly.
  * WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS is internal, not for users. */
 
 /* Start assuming all algorithms enabled */
@@ -135,9 +134,26 @@
     #endif
 #endif
 
-/* Disable S32K3 TRNG if wolfSSL RNG is not available */
+#ifdef WOLFSSL_S32K3_SHA
+    #undef WOLFSSL_S32K3_SHA
+    #define WOLFSSL_S32K3_SHA
+    #ifdef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+        #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+    #endif
+#endif
+
+/* Disable S32K3 algorithms if core wolfSSL dependency is disabled */
 #if defined(WOLFSSL_S32K3_TRNG) && defined(WC_NO_RNG)
     #undef WOLFSSL_S32K3_TRNG
+#endif
+#if defined(WOLFSSL_S32K3_SHA) && defined(NO_SHA256)
+    #undef WOLFSSL_S32K3_SHA
+#endif
+
+/* Reject SHA + WC_HSE_NO_ALLOC: streaming SHA allocates devCtx and bounces
+ * port-owned outputs (hashLen, stream context) for timeout safety. */
+#if defined(WOLFSSL_S32K3_SHA) && defined(WC_HSE_NO_ALLOC)
+    #error "WOLFSSL_S32K3_SHA is incompatible with WC_HSE_NO_ALLOC"
 #endif
 
 /* Auto-enable All Algorithms (if none explicitly enabled) */
@@ -145,7 +161,23 @@
     #if !defined(WOLFSSL_S32K3_TRNG) && !defined(WC_NO_RNG)
         #define WOLFSSL_S32K3_TRNG
     #endif
+    #if !defined(WOLFSSL_S32K3_SHA) && !defined(NO_SHA256) && \
+        !defined(WC_HSE_NO_ALLOC)
+        #define WOLFSSL_S32K3_SHA
+    #endif
     #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+#endif
+
+#ifdef WOLFSSL_S32K3_SHA
+    #ifndef WOLF_CRYPTO_CB_COPY
+        #define WOLF_CRYPTO_CB_COPY
+    #endif
+    /* HSE keeps SHA-256 state in opaque exported blobs, not digest[]. */
+    #undef WOLFSSL_NO_HASH_RAW
+    #define WOLFSSL_NO_HASH_RAW
+    #ifndef WC_HSE_SHA_CHUNK_SIZE
+        #define WC_HSE_SHA_CHUNK_SIZE  2048U
+    #endif
 #endif
 /* =============================================================================
  * Algorithm Selection Logic - END
@@ -213,11 +245,8 @@
     #define WC_USE_DEVID WOLFSSL_S32_DEVID
 #endif
 
-/* ============================================================
- * Per-tuple CryptoCB devIds for runtime RNG class / MU selection
- * (RNG: 6 tuples = 3 classes x 2 MUs)
- * Each `#ifndef`-guarded so the integer can be overridden in
- * user_settings.h if the default value collides. */
+/* Per-tuple CryptoCB devIds (RNG: 6 class x MU tuples; SHA-256: 2 MUs).
+ * Each is #ifndef-guarded for override in user_settings.h if needed. */
 #ifndef WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0
     #define WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0   11
 #endif
@@ -236,17 +265,25 @@
 #ifndef WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1
     #define WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1   16
 #endif
+#ifndef WOLFSSL_S32K3_DEVID_SHA_MU0
+    #define WOLFSSL_S32K3_DEVID_SHA_MU0        17
+#endif
+#ifndef WOLFSSL_S32K3_DEVID_SHA_MU1
+    #define WOLFSSL_S32K3_DEVID_SHA_MU1        18
+#endif
 
 #if (WOLFSSL_S32_DEVID == WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0) || \
     (WOLFSSL_S32_DEVID == WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1) || \
     (WOLFSSL_S32_DEVID == WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0) || \
     (WOLFSSL_S32_DEVID == WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1) || \
     (WOLFSSL_S32_DEVID == WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0) || \
-    (WOLFSSL_S32_DEVID == WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1)
-    #error "WOLFSSL_S32_DEVID must not collide with WOLFSSL_S32K3_DEVID_RNG_*"
+    (WOLFSSL_S32_DEVID == WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1) || \
+    (WOLFSSL_S32_DEVID == WOLFSSL_S32K3_DEVID_SHA_MU0)      || \
+    (WOLFSSL_S32_DEVID == WOLFSSL_S32K3_DEVID_SHA_MU1)
+    #error "WOLFSSL_S32_DEVID must not collide with WOLFSSL_S32K3_DEVID_*"
 #endif
 
-/* CryptoCB table size: 1 umbrella + 6 RNG children = 7 slots, plus headroom
+/* CryptoCB table size: 1 umbrella + 6 RNG + 2 SHA = 9 slots, plus headroom
  * for future HSE devices and wolfCrypt's nested-registration test (5 free). */
 #ifndef MAX_CRYPTO_DEVID_CALLBACKS
     #define MAX_CRYPTO_DEVID_CALLBACKS 16
