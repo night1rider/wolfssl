@@ -494,6 +494,10 @@ static uint32_t wc_HSE_Hash_FinalOrOnePass_native(
     WC_HSE_CACHE_INVALIDATE(pHashLen, (uint32_t)sizeof(*pHashLen));
     WC_HSE_CACHE_INVALIDATE(pHash, hashLenSnapshot);
     wc_HSE_Cleanup_ex(srvDesc, heap);
+    if (*pHashLen > hashLenSnapshot) {
+        *pHashLen = 0U;
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
     return WC_HSE_SRV_RSP_OK;
 #endif
 }
@@ -841,10 +845,13 @@ static int wc_s32k3_sha256_update_hse(wc_Sha256* sha256,
         hseCtx = (wc_HSE_Context_t*)sha256->devCtx;
     }
 
+    /* Always bounce CryptoCB buffers through port-owned allocations so a
+     * timeout cannot leave HSE DMA targeting freed ctx or caller memory. */
     if (hseCtx->hseContextValid) {
-        rsp = wc_HSE_ImportStreamContext_ex(mu, channel, (uint8_t)streamId,
-                                            hseCtx->hseInternalContext,
-                                            sha256->heap);
+        rsp = wc_HSE_ImportStreamContext_alloc_ex(mu, channel,
+                                                  (uint8_t)streamId,
+                                                  hseCtx->hseInternalContext,
+                                                  sha256->heap);
     }
     else {
         rsp = wc_HSE_Hash_Start_ex(mu, channel, WC_HSE_HASH_ALGO_SHA2_256,
@@ -856,9 +863,9 @@ static int wc_s32k3_sha256_update_hse(wc_Sha256* sha256,
     }
 
     if (sha256->buffLen == WC_SHA256_BLOCK_SIZE) {
-        rsp = wc_HSE_Hash_Update_ex(mu, channel, (uint8_t)streamId,
-                                    (const byte*)sha256->buffer,
-                                    WC_SHA256_BLOCK_SIZE, sha256->heap);
+        rsp = wc_HSE_Hash_Update_alloc_ex(mu, channel, (uint8_t)streamId,
+                                          (const byte*)sha256->buffer,
+                                          WC_SHA256_BLOCK_SIZE, sha256->heap);
         if (rsp != WC_HSE_SRV_RSP_OK) {
             hseCtx->hseContextValid = 0;
             return wc_HSE_MapShaError(rsp);
@@ -872,8 +879,8 @@ static int wc_s32k3_sha256_update_hse(wc_Sha256* sha256,
                     WC_HSE_SHA_CHUNK_SIZE : len;
         chunkSize = (chunkSize / WC_SHA256_BLOCK_SIZE) * WC_SHA256_BLOCK_SIZE;
 
-        rsp = wc_HSE_Hash_Update_ex(mu, channel, (uint8_t)streamId,
-                                    data, chunkSize, sha256->heap);
+        rsp = wc_HSE_Hash_Update_alloc_ex(mu, channel, (uint8_t)streamId,
+                                          data, chunkSize, sha256->heap);
         if (rsp != WC_HSE_SRV_RSP_OK) {
             hseCtx->hseContextValid = 0;
             return wc_HSE_MapShaError(rsp);
@@ -1197,7 +1204,8 @@ int wc_S32K3_CryptoCb_ShaPerMU(int devId, wc_CryptoInfo* info, void* ctx)
         info->hash.type != WC_HASH_TYPE_SHA256) {
         return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
     }
-    if (info->hash.in == NULL && info->hash.digest == NULL) {
+    if (info->hash.in == NULL &&
+        (info->hash.inSz > 0U || info->hash.digest == NULL)) {
         return BAD_FUNC_ARG;
     }
     if (info->hash.in != NULL && info->hash.inSz == 0U &&
