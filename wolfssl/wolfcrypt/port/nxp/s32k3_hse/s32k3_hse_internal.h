@@ -34,10 +34,11 @@
 extern "C" {
 #endif
 
-/* Require 32B cache-line isolation whenever D-cache management is active:
- * even in single-threaded builds, subsequent XMALLOC/stack writes or ISRs can
- * dirty neighboring bytes on the same 32B cache line before DCIMVAC. */
-#if !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT)
+/* Require 32B cache-line isolation in MT builds with D-cache active
+ * (single-threaded builds clean before DMA so no concurrent thread can dirty
+ * neighboring bytes on the same 32B cache line before DCIMVAC). */
+#if !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT) && \
+    !defined(WC_HSE_SINGLE_THREADED)
     #define WC_HSE_STRICT_CACHE_ALIGN
 #endif
 

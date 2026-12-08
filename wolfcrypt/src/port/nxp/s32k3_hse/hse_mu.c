@@ -1623,10 +1623,13 @@ int wc_HSE_SendServiceRequest(uint8_t muInstance,
     int sendStatus;
     int retry;
 
-    if (pDescriptor == NULL || pResponse == NULL) {
+    if (pResponse == NULL) {
         return -1;
     }
     *pResponse = WC_HSE_SRV_RSP_GENERAL_ERROR;
+    if (pDescriptor == NULL) {
+        return -1;
+    }
     if (muInstance >= WC_HSE_NUM_MU_INSTANCES ||
         requestedCh < 0 ||
         (uint8_t)requestedCh >= WC_HSE_MU_NUM_CHANNELS) {
