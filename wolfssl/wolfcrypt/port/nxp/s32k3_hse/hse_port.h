@@ -777,6 +777,7 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
     #define WC_HSE_RAM_RSA_PAIR_2048_SLOT       WC_HSE_NVM_RSA_PAIR_2048_SLOT
 #endif
 
+#ifndef WC_HSE_TEST_CATALOG_COMPACT
 #ifndef WC_HSE_NVM_RSA_PAIR_4096_CATALOG
     #define WC_HSE_NVM_RSA_PAIR_4096_CATALOG    HSE_KEY_CATALOG_ID_NVM
 #endif
@@ -792,6 +793,7 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
 #ifndef WC_HSE_RAM_RSA_PAIR_4096_SLOT
     #define WC_HSE_RAM_RSA_PAIR_4096_SLOT       WC_HSE_NVM_RSA_PAIR_4096_SLOT
 #endif
+#endif /* !WC_HSE_TEST_CATALOG_COMPACT */
 
 /* Attribute IDs */
 #define WC_HSE_SECURE_LIFECYCLE_ATTR_ID    HSE_SECURE_LIFECYCLE_ATTR_ID
@@ -2238,9 +2240,9 @@ WC_HSE_API uint32_t wc_HSE_RsaSign_native(wc_HSE_Context_t* hseCtx,
  * flag). hashAlgo must be WC_HSE_HASH_ALGO_SHA_1/SHA2_224/SHA2_256/SHA2_384/
  * SHA2_512 matching hashLen (validated locally before sending to HSE). Sets
  * *pResult = 0 on entry (when non-NULL); returns OK with *pResult = 1 on valid
- * signature, or WC_HSE_SRV_RSP_VERIFY_FAILED with *pResult = 0 on invalid
- * signature (aligned with wc_HSE_EccVerify*). Same zero-copy / strict-32B
- * _native / TIMEOUT / MU0 wrapper rules as wc_HSE_RsaSign*. */
+ * signature or OK with *pResult = 0 on invalid signature (callers must check
+ * both rsp == OK and *pResult == 1). Same zero-copy / strict-32B _native /
+ * TIMEOUT / MU0 wrapper rules as wc_HSE_RsaSign*. */
 WC_HSE_API uint32_t wc_HSE_RsaVerify_ex(wc_HSE_Context_t* hseCtx,
                                         uint8_t muInstance, int8_t requestedCh,
                                         const uint8_t *pSignature,

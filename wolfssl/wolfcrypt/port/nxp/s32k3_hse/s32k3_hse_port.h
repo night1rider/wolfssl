@@ -410,15 +410,15 @@ enum WcHashAllocHse {
     #endif
     #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
         /* Pre-hashed RSASSA-PKCS1-v1.5 verify wrappers (require VERIFY flag;
-         * acquire channel on key->id[MU] for non-_ex; decline INVALID_DEVID so
-         * wc_FreeRsaKey always runs the CryptoCB FREE hook to release devCtx).
-         * hashLen must be 20, 28, 32, 48, or 64 bytes (verifies standard
-         * non-truncated SHA-1/SHA-2 DigestInfo encodings only). Always set
-         * *result = 0 on entry (when non-NULL); return 0 with *result = 1 on
-         * match, or SIG_VERIFY_E with *result = 0 on VERIFY_FAILED. Errors:
-         * BAD_FUNC_ARG (NULL/zero args or unsupported hashLen),
-         * CRYPTOCB_UNAVAILABLE (INVALID_DEVID or idLen != 7), MEMORY_E,
-         * acq/HW/TIMEOUT. */
+         * acquire channel on key->id[MU] for non-_ex; decline non-HSE devId so
+         * foreign keys are untouched and wc_FreeRsaKey runs the CryptoCB FREE
+         * hook to release devCtx). hashLen must be 20, 28, 32, 48, or 64 bytes
+         * (verifies standard non-truncated SHA-1/SHA-2 DigestInfo encodings
+         * only). Always set *result = 0 on entry (when non-NULL); return 0
+         * with *result = 1 on match, or SIG_VERIFY_E with *result = 0 on
+         * VERIFY_FAILED. Errors: BAD_FUNC_ARG (NULL/zero args or unsupported
+         * hashLen), CRYPTOCB_UNAVAILABLE (non-HSE devId or idLen != 7),
+         * MEMORY_E, acq/HW/TIMEOUT. */
         WC_HSE_API int wc_s32k3_rsa_verify_wrapper(const byte* sig,
                                                    word32 sigLen,
                                                    const byte* hash,
@@ -430,9 +430,9 @@ enum WcHashAllocHse {
                                                       word32 hashLen,
                                                       RsaKey* key, int* result,
                                                       int8_t channel);
-        /* Best-effort erase of IMPORTed RAM RSA slot (NVM and SKIP_IMPORT
-         * slots untouched; call wc_HSE_EraseKey() explicitly for NVM) & free
-         * devCtx. Returns BAD_FUNC_ARG if key is NULL, otherwise 0. */
+        /* Free host devCtx (preserves HSE key slots; call wc_HSE_EraseKey()
+         * explicitly if a RAM or NVM slot must be erased). Returns
+         * BAD_FUNC_ARG if key is NULL, otherwise 0. */
         WC_HSE_API int wc_s32k3_rsa_free_ctx(RsaKey* key);
     #endif
 #endif /* !NO_RSA && WOLFSSL_S32K3_RSA */

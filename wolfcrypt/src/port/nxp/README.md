@@ -1579,8 +1579,9 @@ wc_RsaPrivateKeyDecode(der, &idx, &key, derSz); /* imports into NVM slot 0 */
 - **Verify return contract and raw cipher API:** `wc_HSE_RsaVerify*` aligns
   with `wc_HSE_EccVerify*`: `*pResult` is cleared to `0` on entry (when
   non-NULL), valid signatures return `WC_HSE_SRV_RSP_OK` with `*pResult = 1`,
-  and invalid signatures return `WC_HSE_SRV_RSP_VERIFY_FAILED` with
-  `*pResult = 0`. `wc_s32k3_rsa_verify_wrapper*` clears `*result = 0` on entry,
+  and invalid signatures return `WC_HSE_SRV_RSP_OK` with `*pResult = 0`
+  (callers must check both). `wc_s32k3_rsa_verify_wrapper*` clears
+  `*result = 0` on entry,
   declines `INVALID_DEVID` keys (so `wc_FreeRsaKey()` always releases `devCtx`
   via the CryptoCB FREE hook), validates NULL/zero inputs and digest lengths
   (20/28/32/48/64 bytes, verifying standard non-truncated SHA-1/SHA-2
@@ -1632,6 +1633,9 @@ wc_RsaPrivateKeyDecode(der, &idx, &key, derSz); /* imports into NVM slot 0 */
   `key->type = RSA_PUBLIC`; private components never leave HSE, so
   `wc_RsaExportKey()` observes 0-byte `d`/`p`/`q` because wolfCrypt shares
   `WC_PK_TYPE_RSA` between `wc_RsaFlattenPublicKey()` and `wc_RsaExportKey()`).
+  `wc_FreeRsaKey()` invokes `wc_s32k3_rsa_free_ctx()`, which frees only host
+  `devCtx` and preserves HSE key slots (matching AES, CMAC, and ECC); callers
+  requiring RAM or NVM slot erasure must call `wc_HSE_EraseKey()` explicitly.
 - **Direct RSA HAL and zero-copy `_native` APIs (`WC_HSE_PUBLIC`):**
   Low-level `wc_HSE_ImportRsaPrivateKey*`, `wc_HSE_ImportRsaPublicKey*`,
   `wc_HSE_GenerateRsaKeyPair*`, `wc_HSE_ExportRsaPublicKey*`,
@@ -1675,7 +1679,7 @@ wc_RsaPrivateKeyDecode(der, &idx, &key, derSz); /* imports into NVM slot 0 */
   `CRYPTOCB_UNAVAILABLE` and fall back to software using the RAM-resident
   `n`/`e` populated by SetKey/keygen. When `WC_TEST_FORMAT_KEY_CATALOGS` is
   also set, `hse_settings.h` defines `WC_TEST_SKIP_RSA_PRIVATE_EXPORT`.
-  Compile-time `#error` guards reject `WC_HSE_RSA_KEYGEN_RETRIES == 0` and
+  Compile-time `#error` guards reject `WC_HSE_RSA_KEYGEN_RETRIES <= 0` and
   `WOLFSSL_S32K3_RSA` with `WC_HSE_NO_ALLOC`, `WOLF_CRYPTO_CB_ONLY_RSA`, or
   `WOLFSSL_NO_RSA_SW` (same as ECC, since the port relies on software padding
   and optional SW keygen/fallback and bounces CryptoCB output through

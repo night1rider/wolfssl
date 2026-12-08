@@ -95,15 +95,43 @@ static int wc_s32k3_pk_ecc_get_size_key(const ecc_key* key, int* keySizeOut)
 #endif /* WOLFSSL_S32K3_ECC */
 
 #if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
-static int wc_s32k3_pk_rsa_get_size(wc_CryptoInfo* info)
+static int wc_s32k3_pk_rsa_get_key_bytes_ch(const RsaKey* key, int8_t channel,
+                                            word32* nBytesOut)
 {
-    const RsaKey*   key = info->pk.rsa_get_size.key;
     wc_hseKeyInfo_t keyInfo;
     uint32_t        keyHandle;
     uint32_t        hseRsp;
-    int8_t          channel;
-    int             nSz;
-    int             ret;
+
+    if (key->devCtx != NULL) {
+        keyHandle = wc_hse_context_get_keyhandle(
+            (const wc_HSE_Context_t*)key->devCtx);
+    }
+    else {
+        keyHandle = WC_HSE_KEY_HANDLE(key->id[WC_HSE_ID_CATALOG],
+                                      key->id[WC_HSE_ID_GROUP],
+                                      key->id[WC_HSE_ID_SLOT]);
+    }
+    hseRsp = wc_HSE_GetKeyInfo_ex(key->id[WC_HSE_ID_MU], channel, keyHandle,
+                                  &keyInfo, key->heap);
+    if (hseRsp != WC_HSE_SRV_RSP_OK) {
+        return (hseRsp == WC_HSE_SRV_RSP_TIMEOUT) ? WC_TIMEOUT_E : WC_HW_E;
+    }
+    if (keyInfo.keyBitLen == 0U ||
+        (keyInfo.keyType != WC_HSE_KEY_TYPE_RSA_PAIR &&
+         keyInfo.keyType != WC_HSE_KEY_TYPE_RSA_PUB)) {
+        return BAD_FUNC_ARG;
+    }
+    *nBytesOut = (word32)((keyInfo.keyBitLen + 7U) / 8U);
+    return 0;
+}
+
+static int wc_s32k3_pk_rsa_get_size(wc_CryptoInfo* info)
+{
+    const RsaKey* key = info->pk.rsa_get_size.key;
+    int8_t        channel;
+    word32        nBytes = 0U;
+    int           nSz;
+    int           ret;
 
     if (key == NULL || info->pk.rsa_get_size.keySize == NULL) {
         return BAD_FUNC_ARG;
@@ -119,33 +147,17 @@ static int wc_s32k3_pk_rsa_get_size(wc_CryptoInfo* info)
     if (wc_HSE_Init() == 0U) {
         return WC_HW_E;
     }
-    if (key->devCtx != NULL) {
-        keyHandle = wc_hse_context_get_keyhandle(
-            (const wc_HSE_Context_t*)key->devCtx);
-    }
-    else {
-        keyHandle = WC_HSE_KEY_HANDLE(key->id[WC_HSE_ID_CATALOG],
-                                      key->id[WC_HSE_ID_GROUP],
-                                      key->id[WC_HSE_ID_SLOT]);
-    }
     ret = wc_MU_AcquireChannel(key->id[WC_HSE_ID_MU], WC_HSE_CHANNEL_ANY,
                                &channel);
     if (ret != 0) {
         return ret;
     }
-    hseRsp = wc_HSE_GetKeyInfo_ex(key->id[WC_HSE_ID_MU], channel, keyHandle,
-                                  &keyInfo, key->heap);
+    ret = wc_s32k3_pk_rsa_get_key_bytes_ch(key, channel, &nBytes);
     wc_MU_ReleaseChannel(key->id[WC_HSE_ID_MU], channel);
-    if (hseRsp != WC_HSE_SRV_RSP_OK) {
-        return (hseRsp == WC_HSE_SRV_RSP_TIMEOUT) ? WC_TIMEOUT_E : WC_HW_E;
+    if (ret == 0) {
+        *info->pk.rsa_get_size.keySize = (int)nBytes;
     }
-    if (keyInfo.keyBitLen == 0U ||
-        (keyInfo.keyType != WC_HSE_KEY_TYPE_RSA_PAIR &&
-         keyInfo.keyType != WC_HSE_KEY_TYPE_RSA_PUB)) {
-        return BAD_FUNC_ARG;
-    }
-    *info->pk.rsa_get_size.keySize = (int)((keyInfo.keyBitLen + 7U) / 8U);
-    return 0;
+    return ret;
 }
 
 static int wc_s32k3_pk_rsa_op(wc_CryptoInfo* info)
@@ -179,6 +191,17 @@ static int wc_s32k3_pk_rsa_op(wc_CryptoInfo* info)
                                    &channel);
         if (ret != 0) {
             return ret;
+        }
+        if (type == RSA_PUBLIC_DECRYPT && mp_unsigned_bin_size(&key->n) <= 0) {
+            word32 nBytes = 0U;
+            ret = wc_s32k3_pk_rsa_get_key_bytes_ch(key, channel, &nBytes);
+            if (ret == 0 && info->pk.rsa.inLen != nBytes) {
+                ret = BAD_FUNC_ARG;
+            }
+            if (ret != 0) {
+                wc_MU_ReleaseChannel(key->id[WC_HSE_ID_MU], channel);
+                return ret;
+            }
         }
         ret = wc_s32k3_rsa_public_decrypt_wrapper_ex(
             info->pk.rsa.in, info->pk.rsa.inLen, info->pk.rsa.out,

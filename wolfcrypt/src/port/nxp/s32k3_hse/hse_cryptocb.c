@@ -30,8 +30,9 @@
 
 #if defined(WOLF_CRYPTO_CB)
 
-#if defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
-    defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+#if (defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
+     defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)) || \
+    (!defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA))
 static int s_s32k3_reg_devid = INVALID_DEVID;
 #endif
 
@@ -41,8 +42,9 @@ static int wc_S32K3_IsChildDevId(int devId);
  *  Callable Functions
  * ===========================================================================*/
 
-#if defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
-    defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+#if (defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
+     defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)) || \
+    (!defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA))
 WC_HSE_LOCAL int wc_S32K3_IsOwnDevId(int devId)
 {
     int own = WOLFSSL_S32_DEVID;
@@ -100,15 +102,17 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
                 return ret;
             }
 #endif
-#if defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
-    defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+#if (defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
+     defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)) || \
+    (!defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA))
             s_s32k3_reg_devid = devIdArg;
 #endif
             return 0;
         }
         else if (infoArg->cmd.type == WC_CRYPTOCB_CMD_TYPE_UNREGISTER) {
-#if defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
-    defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+#if (defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
+     defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)) || \
+    (!defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA))
             s_s32k3_reg_devid = INVALID_DEVID;
 #endif
 #ifdef WOLFSSL_S32K3_SHA

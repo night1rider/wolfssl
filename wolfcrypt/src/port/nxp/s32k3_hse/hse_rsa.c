@@ -140,6 +140,18 @@ static int wc_HSE_RsaRspToRet(uint32_t hseRsp)
  *  RSA Key Import / Generate / Export HAL
  * ===========================================================================*/
 
+static int wc_HSE_RsaCheckPubExp(mp_int* e, int eSz)
+{
+    uint8_t eBuf[WC_HSE_RSA_MAX_EXP_BYTES];
+
+    if (eSz <= 0 || eSz > (int)WC_HSE_RSA_MAX_EXP_BYTES ||
+        mp_cmp_d(e, 3U) == MP_LT) {
+        return -1;
+    }
+    (void)mp_to_unsigned_bin(e, eBuf);
+    return ((eBuf[eSz - 1] & 1U) == 0U) ? -1 : 0;
+}
+
 #ifndef WOLFSSL_RSA_PUBLIC_ONLY
 uint32_t wc_HSE_ImportRsaPrivateKey_ex(wc_HSE_Context_t* hseCtx,
                                        uint8_t muInstance, int8_t requestedCh,
@@ -168,7 +180,7 @@ uint32_t wc_HSE_ImportRsaPrivateKey_ex(wc_HSE_Context_t* hseCtx,
     eSz = mp_unsigned_bin_size(&key->e);
     dSz = mp_unsigned_bin_size(&key->d);
     if (nSz <= 0 || nSz > (RSA_MAX_SIZE / 8) ||
-        eSz <= 0 || eSz > (int)WC_HSE_RSA_MAX_EXP_BYTES ||
+        wc_HSE_RsaCheckPubExp(&key->e, eSz) != 0 ||
         dSz <= 0 || dSz > nSz) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
@@ -283,7 +295,7 @@ uint32_t wc_HSE_ImportRsaPublicKey_ex(wc_HSE_Context_t* hseCtx,
     nSz = mp_unsigned_bin_size(&key->n);
     eSz = mp_unsigned_bin_size(&key->e);
     if (nSz <= 0 || nSz > (RSA_MAX_SIZE / 8) ||
-        eSz <= 0 || eSz > (int)WC_HSE_RSA_MAX_EXP_BYTES) {
+        wc_HSE_RsaCheckPubExp(&key->e, eSz) != 0) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
@@ -507,6 +519,22 @@ uint32_t wc_HSE_GenerateRsaKeyPair(wc_HSE_Context_t* hseCtx,
     return ret;
 }
 
+static void wc_s32k3_rsa_clear_sw_priv(RsaKey* key)
+{
+#ifndef WOLFSSL_RSA_PUBLIC_ONLY
+    mp_forcezero(&key->d);
+    mp_forcezero(&key->p);
+    mp_forcezero(&key->q);
+#if defined(WOLFSSL_KEY_GEN) || defined(OPENSSL_EXTRA) || !defined(RSA_LOW_MEM)
+    mp_forcezero(&key->dP);
+    mp_forcezero(&key->dQ);
+    mp_forcezero(&key->u);
+#endif
+#else
+    (void)key;
+#endif
+}
+
 uint32_t wc_HSE_ExportRsaPublicKey_ex(wc_HSE_Context_t* hseCtx,
                                       uint8_t muInstance, int8_t requestedCh,
                                       RsaKey* key, void* heap)
@@ -597,6 +625,7 @@ uint32_t wc_HSE_ExportRsaPublicKey_ex(wc_HSE_Context_t* hseCtx,
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
+    wc_s32k3_rsa_clear_sw_priv(key);
     if (mp_read_unsigned_bin(&key->n, segPtrs[1], (word32)*nLenBuf) !=
             MP_OKAY ||
         mp_read_unsigned_bin(&key->e, segPtrs[2], (word32)*eLenBuf) !=
@@ -1359,6 +1388,9 @@ uint32_t wc_HSE_RsaPublicDecrypt_alloc(wc_HSE_Context_t* hseCtx,
     int      acqRet;
     uint32_t ret;
 
+    if (pResult != NULL) {
+        *pResult = 0;
+    }
     if (wc_HSE_Init() == 0U) {
         return WC_HSE_SRV_RSP_GENERAL_ERROR;
     }
@@ -1407,6 +1439,9 @@ uint32_t wc_HSE_RsaPublicDecrypt_native(wc_HSE_Context_t* hseCtx,
     int      acqRet;
     uint32_t ret;
 
+    if (pResult != NULL) {
+        *pResult = 0;
+    }
     if (wc_HSE_Init() == 0U) {
         return WC_HSE_SRV_RSP_GENERAL_ERROR;
     }
@@ -1459,6 +1494,9 @@ uint32_t wc_HSE_RsaPublicDecrypt(wc_HSE_Context_t* hseCtx,
     int      acqRet;
     uint32_t ret;
 
+    if (pResult != NULL) {
+        *pResult = 0;
+    }
     if (wc_HSE_Init() == 0U) {
         return WC_HSE_SRV_RSP_GENERAL_ERROR;
     }
@@ -1609,12 +1647,25 @@ int wc_s32k3_rsa_ensure_ctx(RsaKey* key)
                                    key->id[WC_HSE_ID_CATALOG], key->heap);
 }
 
+int wc_s32k3_rsa_ensure_valid_ctx(RsaKey* key)
+{
+    int ret = wc_s32k3_rsa_ensure_ctx(key);
+    if (ret != 0) {
+        return ret;
+    }
+    if (((wc_HSE_Context_t*)key->devCtx)->hseContextValid ==
+        WC_HSE_RSA_CTX_FAILED) {
+        return MISSING_KEY;
+    }
+    return 0;
+}
+
 int wc_s32k3_rsa_free_ctx(RsaKey* key)
 {
     if (key == NULL) {
         return BAD_FUNC_ARG;
     }
-    if (key->devCtx != NULL) {
+    if (key->devCtx != NULL && wc_S32K3_IsOwnDevId(key->devId)) {
         wc_hse_context_free_ext((wc_HSE_Context_t*)key->devCtx, key->heap);
         key->devCtx = NULL;
     }
@@ -1624,25 +1675,6 @@ int wc_s32k3_rsa_free_ctx(RsaKey* key)
 /* =============================================================================
  *  RSA CryptoCB SetKey Helpers
  * ===========================================================================*/
-
-#if defined(WOLF_CRYPTO_CB_SETKEY) || \
-    (defined(WOLFSSL_KEY_GEN) && !defined(WOLFSSL_RSA_PUBLIC_ONLY))
-static void wc_s32k3_rsa_clear_sw_priv(RsaKey* key)
-{
-#ifndef WOLFSSL_RSA_PUBLIC_ONLY
-    mp_forcezero(&key->d);
-    mp_forcezero(&key->p);
-    mp_forcezero(&key->q);
-#if defined(WOLFSSL_KEY_GEN) || defined(OPENSSL_EXTRA) || !defined(RSA_LOW_MEM)
-    mp_forcezero(&key->dP);
-    mp_forcezero(&key->dQ);
-    mp_forcezero(&key->u);
-#endif
-#else
-    (void)key;
-#endif
-}
-#endif
 
 #ifdef WOLF_CRYPTO_CB_SETKEY
 static int wc_s32k3_rsa_copy_pub_or_erase(RsaKey* obj, RsaKey* tmpKey,
@@ -1659,6 +1691,7 @@ static int wc_s32k3_rsa_copy_pub_or_erase(RsaKey* obj, RsaKey* tmpKey,
         mp_clear(&obj->n);
         mp_clear(&obj->e);
         obj->type = -1;
+        ctx->hseContextValid = WC_HSE_RSA_CTX_FAILED;
         if (ctx->hseKeyCatalog == WC_HSE_KEY_CATALOG_ID_RAM) {
             (void)wc_HSE_EraseKey_ex(obj->id[WC_HSE_ID_MU], channel,
                                      wc_hse_context_get_keyhandle(ctx),
@@ -1717,6 +1750,7 @@ static int wc_s32k3_rsa_setkey_skip_ex(RsaKey* obj, RsaKey* tmpKey, int isPriv,
         ret = BAD_FUNC_ARG;
         goto fail;
     }
+    ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid = 1U;
     obj->type = isPriv ? RSA_PRIVATE : RSA_PUBLIC;
     return 0;
 
@@ -1724,6 +1758,7 @@ fail:
     mp_clear(&obj->n);
     mp_clear(&obj->e);
     obj->type = -1;
+    ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid = WC_HSE_RSA_CTX_FAILED;
     return ret;
 }
 
@@ -1756,6 +1791,8 @@ int wc_S32K3_RsaSetKey_Priv_ex(RsaKey* obj, RsaKey* tmpKey, word32 keySz,
         mp_clear(&obj->n);
         mp_clear(&obj->e);
         obj->type = -1;
+        ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid =
+            WC_HSE_RSA_CTX_FAILED;
         return wc_HSE_RsaRspToRet(hseRsp);
     }
 
@@ -1763,6 +1800,7 @@ int wc_S32K3_RsaSetKey_Priv_ex(RsaKey* obj, RsaKey* tmpKey, word32 keySz,
     if (ret != 0) {
         return ret;
     }
+    ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid = 1U;
     obj->type = RSA_PRIVATE;
     return 0;
 }
@@ -1796,6 +1834,8 @@ int wc_S32K3_RsaSetKey_Pub_ex(RsaKey* obj, RsaKey* tmpKey, word32 keySz,
         mp_clear(&obj->n);
         mp_clear(&obj->e);
         obj->type = -1;
+        ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid =
+            WC_HSE_RSA_CTX_FAILED;
         return wc_HSE_RsaRspToRet(hseRsp);
     }
 
@@ -1803,6 +1843,7 @@ int wc_S32K3_RsaSetKey_Pub_ex(RsaKey* obj, RsaKey* tmpKey, word32 keySz,
     if (ret != 0) {
         return ret;
     }
+    ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid = 1U;
     obj->type = RSA_PUBLIC;
     return 0;
 }
@@ -1827,10 +1868,10 @@ int wc_s32k3_rsa_verify_wrapper_ex(const byte* sig, word32 sigLen,
         sigLen == 0U || hashLen == 0U) {
         return BAD_FUNC_ARG;
     }
-    if (key->devId == INVALID_DEVID || key->idLen != WC_HSE_ID_MIN_LEN) {
+    if (!wc_S32K3_IsOwnDevId(key->devId) || key->idLen != WC_HSE_ID_MIN_LEN) {
         return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
     }
-    ret = wc_s32k3_rsa_ensure_ctx(key);
+    ret = wc_s32k3_rsa_ensure_valid_ctx(key);
     if (ret != 0) {
         return ret;
     }
@@ -1844,7 +1885,7 @@ int wc_s32k3_rsa_verify_wrapper_ex(const byte* sig, word32 sigLen,
     if (hseRsp != WC_HSE_SRV_RSP_OK) {
         return wc_HSE_RsaRspToRet(hseRsp);
     }
-    return (*result == 1) ? 0 : SIG_VERIFY_E;
+    return (*result != 0) ? 0 : SIG_VERIFY_E;
 }
 
 int wc_s32k3_rsa_verify_wrapper(const byte* sig, word32 sigLen,
@@ -1861,7 +1902,7 @@ int wc_s32k3_rsa_verify_wrapper(const byte* sig, word32 sigLen,
         sigLen == 0U || hashLen == 0U) {
         return BAD_FUNC_ARG;
     }
-    if (key->devId == INVALID_DEVID || key->idLen != WC_HSE_ID_MIN_LEN) {
+    if (!wc_S32K3_IsOwnDevId(key->devId) || key->idLen != WC_HSE_ID_MIN_LEN) {
         return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
     }
     if (wc_HSE_Init() == 0U) {
@@ -1947,7 +1988,7 @@ int wc_s32k3_rsa_public_decrypt_wrapper_ex(const byte* in, word32 inLen,
     uint32_t hseOutLen;
     uint32_t hseRsp;
 
-    ret = wc_s32k3_rsa_ensure_ctx(key);
+    ret = wc_s32k3_rsa_ensure_valid_ctx(key);
     if (ret != 0) {
         return ret;
     }
@@ -1978,7 +2019,10 @@ int wc_s32k3_rsa_private_encrypt_wrapper_ex(const byte* in, word32 inLen,
     uint32_t hseOutLen;
     uint32_t hseRsp;
 
-    ret = wc_s32k3_rsa_ensure_ctx(key);
+    if (key->type == RSA_PUBLIC) {
+        return BAD_FUNC_ARG;
+    }
+    ret = wc_s32k3_rsa_ensure_valid_ctx(key);
     if (ret != 0) {
         return ret;
     }
@@ -2085,6 +2129,7 @@ static int wc_s32k3_rsa_keygen_hse_ex(RsaKey* key, int size, long e,
             (wc_HSE_Context_t*)key->devCtx, key->id[WC_HSE_ID_MU], channel,
             (uint32_t)size, e, wc_HSE_IdGetFlags(key->id), key, key->heap);
         if (hseRsp == WC_HSE_SRV_RSP_OK) {
+            ((wc_HSE_Context_t*)key->devCtx)->hseContextValid = 1U;
             key->type = RSA_PRIVATE;
             return 0;
         }
@@ -2092,6 +2137,8 @@ static int wc_s32k3_rsa_keygen_hse_ex(RsaKey* key, int size, long e,
             mp_clear(&key->n);
             mp_clear(&key->e);
             key->type = -1;
+            ((wc_HSE_Context_t*)key->devCtx)->hseContextValid =
+                WC_HSE_RSA_CTX_FAILED;
             return wc_HSE_RsaRspToRet(hseRsp);
         }
         if (attempts + 1U < (uint32_t)WC_HSE_RSA_KEYGEN_RETRIES) {
@@ -2108,6 +2155,7 @@ static int wc_s32k3_rsa_keygen_hse_ex(RsaKey* key, int size, long e,
     mp_clear(&key->n);
     mp_clear(&key->e);
     key->type = -1;
+    ((wc_HSE_Context_t*)key->devCtx)->hseContextValid = WC_HSE_RSA_CTX_FAILED;
     return WC_HW_E;
 }
 #endif /* !WOLFSSL_S32K3_RSA_NATIVE_KEYGEN */
@@ -2172,6 +2220,7 @@ static int wc_s32k3_rsa_setup_from_hse_ex(RsaKey* key, int size, long e,
         goto fail;
     }
 
+    ((wc_HSE_Context_t*)key->devCtx)->hseContextValid = 1U;
     key->type = RSA_PRIVATE;
     return 0;
 
@@ -2179,6 +2228,7 @@ fail:
     mp_clear(&key->n);
     mp_clear(&key->e);
     key->type = -1;
+    ((wc_HSE_Context_t*)key->devCtx)->hseContextValid = WC_HSE_RSA_CTX_FAILED;
     return ret;
 }
 

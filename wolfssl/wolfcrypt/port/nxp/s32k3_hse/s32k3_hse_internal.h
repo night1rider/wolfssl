@@ -264,17 +264,19 @@ WC_HSE_LOCAL int wc_s32k3_aes_ensure_ctx(Aes* aes);
 WC_HSE_LOCAL int wc_HSE_HashLenToAlgo(word32 hashLen, uint8_t* hseAlgo);
 #endif
 
+#if (defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
+     defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)) || \
+    (!defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA))
+/* Return 1 if devId matches the active registered S32K3 devId (or default
+ * WOLFSSL_S32_DEVID before registration), else 0. */
+WC_HSE_LOCAL int wc_S32K3_IsOwnDevId(int devId);
+#endif
+
 #if defined(WOLFSSL_S32K3_ECC)
 /* Marker stored in wc_HSE_Context_t::hseContextValid after a failed re-import
  * so stale RAM slots cannot be used until a subsequent SetKey/KeyGen succeeds.
  */
 #define WC_HSE_ECC_CTX_FAILED 2U
-#if defined(HAVE_ECC_DHE) && defined(WOLFSSL_S32K3_ECDH) && \
-    defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
-/* Return 1 if devId matches the active registered S32K3 devId (or default
- * WOLFSSL_S32_DEVID before registration), else 0. */
-WC_HSE_LOCAL int wc_S32K3_IsOwnDevId(int devId);
-#endif
 /* Validate HSE ECC key info (bitLen + curveId) for NIST P-256/P-521.
  * Returns WC_HSE_SRV_RSP_OK or WC_HSE_SRV_RSP_NOT_SUPPORTED. */
 WC_HSE_LOCAL uint32_t wc_HSE_EccKeyInfoToCurve(const wc_hseKeyInfo_t* ki,
@@ -327,9 +329,15 @@ WC_HSE_LOCAL int wc_s32k3_ecc_keygen_ex(WC_RNG* rng, ecc_key* key, int size,
 #endif /* WOLFSSL_S32K3_ECC */
 
 #if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
+/* Marker stored in wc_HSE_Context_t::hseContextValid after a failed bind or
+ * keygen so a rejected slot cannot be used until re-bound cleanly. */
+#define WC_HSE_RSA_CTX_FAILED 2U
 /* Allocate key->devCtx from 7B key->id[] if unset; returns 0,
  * CRYPTOCB_UNAVAILABLE (idLen != 7), BAD_FUNC_ARG, or MEMORY_E. */
 WC_HSE_LOCAL int wc_s32k3_rsa_ensure_ctx(RsaKey* key);
+/* Same as wc_s32k3_rsa_ensure_ctx(), but also rejects a failed binding
+ * (hseContextValid == WC_HSE_RSA_CTX_FAILED) with MISSING_KEY. */
+WC_HSE_LOCAL int wc_s32k3_rsa_ensure_valid_ctx(RsaKey* key);
 #ifdef WOLF_CRYPTO_CB_SETKEY
 /* SetKey helpers (caller owns channel on obj->id[MU]; keySz ignored).
  * Clears stale SW private components; IMPORT loads HSE slot and copies n/e

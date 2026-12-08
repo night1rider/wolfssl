@@ -434,7 +434,7 @@
     #ifndef WC_HSE_RSA_KEYGEN_RETRIES
         #define WC_HSE_RSA_KEYGEN_RETRIES       10U
     #endif
-    #if (WC_HSE_RSA_KEYGEN_RETRIES == 0)
+    #if (WC_HSE_RSA_KEYGEN_RETRIES <= 0)
         #error "WC_HSE_RSA_KEYGEN_RETRIES must be > 0"
     #endif
     /* Bare-metal busy-wait iterations between native RSA keygen retries when
@@ -535,12 +535,16 @@
                 { WC_HSE_TEST_CATALOG_NVM, (0 + WC_TEST_NVM_SHE_OFFSET), 0, 0, \
                   WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
         #endif
-        #ifndef WC_TEST_RSA_PUB_ID
-            #define WC_TEST_RSA_PUB_ID \
-                { WC_HSE_TEST_CATALOG_RAM, (5 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
-                  WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+        #ifndef WC_HSE_TEST_CATALOG_COMPACT
+            #ifndef WC_TEST_RSA_PUB_ID
+                #define WC_TEST_RSA_PUB_ID \
+                    { WC_HSE_TEST_CATALOG_RAM, (5 + WC_TEST_RAM_SHE_OFFSET), \
+                      0, 0, WC_HSE_TEST_FLAGS_ALL_OPS, \
+                      WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+            #endif
         #endif
-    #elif defined(USE_CERT_BUFFERS_4096)
+    #elif defined(USE_CERT_BUFFERS_4096) && \
+          !defined(WC_HSE_TEST_CATALOG_COMPACT)
         #ifndef WC_TEST_RSA_PRIV_ID
             #define WC_TEST_RSA_PRIV_ID \
                 { WC_HSE_TEST_CATALOG_NVM, (1 + WC_TEST_NVM_SHE_OFFSET), 0, 0, \
@@ -567,10 +571,12 @@
             { WC_HSE_TEST_CATALOG_NVM, (0 + WC_TEST_NVM_SHE_OFFSET), 1, 0, \
               WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
     #endif
-    #ifndef WC_TEST_RSA_KEYGEN_4096_ID
-        #define WC_TEST_RSA_KEYGEN_4096_ID \
-            { WC_HSE_TEST_CATALOG_NVM, (1 + WC_TEST_NVM_SHE_OFFSET), 1, 0, \
-              WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+    #ifndef WC_HSE_TEST_CATALOG_COMPACT
+        #ifndef WC_TEST_RSA_KEYGEN_4096_ID
+            #define WC_TEST_RSA_KEYGEN_4096_ID \
+                { WC_HSE_TEST_CATALOG_NVM, (1 + WC_TEST_NVM_SHE_OFFSET), 1, 0, \
+                  WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+        #endif
     #endif
     #ifndef WC_TEST_ECC_PAIR_P256_ID
         #define WC_TEST_ECC_PAIR_P256_ID \

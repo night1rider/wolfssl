@@ -264,7 +264,7 @@ int wc_S32K3_CryptoCb_ExportKey(wc_CryptoInfo* info)
         if (wc_HSE_Init() == 0U) {
             return WC_HW_E;
         }
-        ret = wc_s32k3_rsa_ensure_ctx(obj);
+        ret = wc_s32k3_rsa_ensure_valid_ctx(obj);
         if (ret != 0) {
             return ret;
         }
