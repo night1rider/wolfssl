@@ -111,6 +111,10 @@ EXTRA_DIST += wolfcrypt/src/port/ti/ti-aes.c \
               wolfcrypt/src/port/nxp/casper_port.c \
               wolfcrypt/src/port/nxp/hashcrypt_port.c \
               wolfcrypt/src/port/nxp/hwpuf_port.c \
+              wolfcrypt/src/port/nxp/s32k3_hse/hse_cryptocb.c \
+              wolfcrypt/src/port/nxp/s32k3_hse/hse_mu.c \
+              wolfcrypt/src/port/nxp/s32k3_hse/hse_rng.c \
+              wolfcrypt/src/port/nxp/s32k3_hse/hse_util.c \
               wolfcrypt/src/port/atmel/README.md \
               wolfcrypt/src/port/xilinx/xil-sha3.c \
               wolfcrypt/src/port/xilinx/xil-aesgcm.c \

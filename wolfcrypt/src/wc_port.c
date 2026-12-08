@@ -238,6 +238,9 @@ Threading/Mutex options:
 #if defined(WOLFSSL_VERSAL_GEN2_ASU)
     #include <wolfssl/wolfcrypt/port/xilinx/versal_gen2_asu/asu_cryptocb.h>
 #endif
+#if defined(WOLFSSL_S32K3) && defined(WOLF_CRYPTO_CB)
+    #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_cryptocb.h>
+#endif
 #if defined(WOLFSSL_ALTERA_FCS) && defined(WOLF_CRYPTO_CB)
 #include <wolfssl/wolfcrypt/port/altera/altera_fcs.h>
 #endif
@@ -1029,6 +1032,17 @@ int wolfCrypt_Init(void)
      * ASU hardware. Registering also brings the ASU client up. */
     #if defined(WOLFSSL_VERSAL_GEN2_ASU) && defined(WOLF_CRYPTO_CB)
         ret = wc_AsuCryptoCb_RegisterDevice(WOLFSSL_VERSAL_GEN2_ASU_DEVID);
+        if (ret != 0) {
+            WOLFCRYPT_INIT_RAISE_BAD_STATE();
+        }
+    #endif
+
+    /* Optional auto-registration of the NXP S32K3 HSE device (off by default).
+     * Apps normally call wc_S32K3_CryptoCb_RegisterDevice() explicitly; define
+     * WOLFSSL_S32K3_AUTO_REGISTER to register here during wolfCrypt_Init(). */
+    #if defined(WOLFSSL_S32K3) && defined(WOLF_CRYPTO_CB) && \
+        defined(WOLFSSL_S32K3_AUTO_REGISTER)
+        ret = wc_S32K3_CryptoCb_RegisterDevice(WOLFSSL_S32_DEVID);
         if (ret != 0) {
             WOLFCRYPT_INIT_RAISE_BAD_STATE();
         }

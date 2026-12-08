@@ -109578,7 +109578,7 @@ static int cryptoCbBusyTestCb(int devIdArg, wc_CryptoInfo* info, void* ctx)
     return 0;
 }
 
-static wc_test_ret_t cryptoCbBusyUnregisterTest(void)
+static wc_test_ret_t cryptoCbBusyUnregisterTest(int origDevId)
 {
     static CryptoCbBusyTestCtx testCtx;
     wc_test_ret_t ret = 0;
@@ -109599,6 +109599,12 @@ static wc_test_ret_t cryptoCbBusyUnregisterTest(void)
     wc_CryptoCb_UnRegisterDevice(CRYPTOCB_BUSY_TEST_DEVID);
     if (wc_CryptoCb_IsDeviceRegistered(CRYPTOCB_BUSY_TEST_DEVID)) {
         return WC_TEST_RET_ENC_NC;
+    }
+
+    /* Skip full wolfCrypt_Cleanup() when a caller-registered device is
+     * active, since cleanup unregisters all devices including origDevId. */
+    if (origDevId != INVALID_DEVID) {
+        return 0;
     }
 
     testCtx.busy = 1;
@@ -111112,7 +111118,7 @@ WOLFSSL_TEST_SUBROUTINE wc_test_ret_t cryptocb_test(void)
     WOLFSSL_ENTER("cryptocb_test");
 
 #ifdef WOLF_CRYPTO_CB_CMD
-    ret = cryptoCbBusyUnregisterTest();
+    ret = cryptoCbBusyUnregisterTest(origDevId);
 #endif
 
     /* example data for callback */
