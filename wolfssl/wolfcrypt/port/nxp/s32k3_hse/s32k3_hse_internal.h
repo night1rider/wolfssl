@@ -34,11 +34,10 @@
 extern "C" {
 #endif
 
-/* Require 32B cache-line isolation only in MT builds with D-cache active
- * (single-threaded builds clean before DMA so no concurrent neighbor write
- * can occur before DCIMVAC). */
-#if !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT) && \
-    !defined(WC_HSE_SINGLE_THREADED)
+/* Require 32B cache-line isolation whenever D-cache management is active:
+ * even in single-threaded builds, subsequent XMALLOC/stack writes or ISRs can
+ * dirty neighboring bytes on the same 32B cache line before DCIMVAC. */
+#if !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT)
     #define WC_HSE_STRICT_CACHE_ALIGN
 #endif
 
@@ -81,6 +80,16 @@ WC_HSE_LOCAL void wc_HSE_Cleanup_ex(volatile wc_hseSrvDescriptor_t *srvDesc,
 /* Best-effort non-blocking reclaim sweep of all completed quarantined channels
  * (called during device unregister). */
 WC_HSE_LOCAL void wc_HSE_ReclaimAllAbandoned(void);
+
+#ifdef WC_HSE_NO_ALLOC
+/* Quarantine a timed-out channel whose DMA target is port-owned static storage
+ * (never XFREE'd): on late-response reclaim, invalidate, zeroize staticBufSize
+ * bytes, and clean D-cache. */
+WC_HSE_LOCAL void wc_HSE_AbandonChannelStatic_ex(
+    uint8_t muInstance, int8_t channel,
+    volatile wc_hseSrvDescriptor_t *srvDesc,
+    uint8_t *staticBuf, uint32_t staticBufSize, void* heap);
+#endif
 
 #ifdef __cplusplus
 }

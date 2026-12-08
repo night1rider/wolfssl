@@ -166,29 +166,23 @@
 #endif
 
 /* =============================================================================
- * Zero-Copy Fast Path
+ * HSE DMA Window and _native Entry Points
  * =============================================================================
  * Define both of these in user_settings.h to opt in:
  *   #define WC_HSE_DMA_REACHABLE_BASE  <first HSE-reachable address>
  *   #define WC_HSE_DMA_REACHABLE_END   <one past last HSE-reachable address>
  *
- * When both are defined, supported HSE service paths skip the bounce
- * buffer for caller buffers that lie fully inside [BASE, END), letting
- * HSE read or write them directly with only D-cache maintenance. Buffers
- * outside the window fall back to the bounce-buffer path.
+ * When both are defined, WC_HSE_ZERO_COPY_ENABLED enables wc_HSE_CanDma() and
+ * the *_native[_ex] HAL entry points, which validate that caller buffers lie
+ * fully inside [BASE, END) (and are 32B-aligned when cache management is on).
+ * RNG/SEED still DMA into port-owned quarantined bounce buffers so a timeout
+ * cannot leave late HSE DMA targeting freed or out-of-scope caller memory.
  */
 #if defined(WC_HSE_DMA_REACHABLE_BASE) && defined(WC_HSE_DMA_REACHABLE_END)
     #undef  WC_HSE_ZERO_COPY_ENABLED
     #define WC_HSE_ZERO_COPY_ENABLED
 #elif defined(WC_HSE_ZERO_COPY_ENABLED)
     #error "WC_HSE_ZERO_COPY_ENABLED requires both DMA_REACHABLE_BASE and _END"
-#endif
-
-/* Optional: disable the bounce-buffer (_alloc) path entirely.
- * Requires WC_HSE_ZERO_COPY_ENABLED, since otherwise no path would be
- * available. */
-#if defined(WC_HSE_NO_ALLOC) && !defined(WC_HSE_ZERO_COPY_ENABLED)
-    #error "WC_HSE_NO_ALLOC requires WC_HSE_ZERO_COPY_ENABLED"
 #endif
 
 /* RTC support (macro-only; prototypes live in s32k3_hse_port.h). Enables

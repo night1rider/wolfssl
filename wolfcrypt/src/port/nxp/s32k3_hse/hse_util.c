@@ -188,7 +188,11 @@ time_t wc_s32k3_time(time_t* timer)
 #if !defined(WC_S32K3_NO_CURRENT_TIME) && !defined(current_time)
 double current_time(int reset)
 {
+#ifdef BENCH_MICROSECOND
+    return wc_s32k3_current_time(reset) * 1000000.0;
+#else
     return wc_s32k3_current_time(reset);
+#endif
 }
 #endif
 

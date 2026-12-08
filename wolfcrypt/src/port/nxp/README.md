@@ -837,7 +837,7 @@ Verified on real silicon:
 
 This port provides the MU0/MU1 transport layer (with FIFO ticket-locked
 channel and stream pools, 32-byte D-cache-safe DMA bounce buffers, optional
-zero-copy DMA, and D-flash interlocks) plus hardware RNG/SEED offload:
+DMA-window validation, and D-flash interlocks) plus hardware RNG/SEED offload:
 
 - **`WC_ALGO_TYPE_SEED` (default):** Seeds and reseeds wolfSSL's software
   Hash-DRBG (`WC_RNG`) from HSE. `WC_DEFAULT_RNG_CLASS` defaults to `PTG.3`
@@ -1016,12 +1016,14 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` value.
   Compatibility constants for configurations naming a fixed shared-memory window
 - `WC_HSE_ADMIN_CHANNEL` (default: off): Allow MU channel 0 (admin) in
   shared-memory mode
-- `WC_HSE_DMA_REACHABLE_BASE` / `_END` (default: unset): Enable zero-copy DMA
-  when caller buffer is in range and 32B-aligned
-- `WC_HSE_NO_ALLOC` (default: off): Compile out heap bounce path (requires
-  zero-copy; with D-cache management enabled, rejects any buffer or length that
-  is not 32B-aligned, including default 36/52-byte DRBG seeds so CryptoCB SEED
-  requires `WC_HSE_DISABLE_CACHE_MANAGEMENT` or heap bounce)
+- `WC_HSE_DMA_REACHABLE_BASE` / `_END` (default: unset): Enable
+  `wc_HSE_CanDma()` and RNG `_native[_ex]` reachability/32B-alignment checks
+  (RNG/SEED still DMA into port-owned quarantined bounce buffers for timeout
+  safety)
+- `WC_HSE_NO_ALLOC` (default: off): Compile out heap output bounce path (all RNG
+  HAL and CryptoCB RNG/SEED APIs use static 64-byte per-(MU, channel)
+  `WC_HSE_NC_ATTR` bounce slots); pair with `WC_HSE_ENABLE_SHARED_MEM` for fully
+  heap-free RNG/SEED operation, since descriptors otherwise use `XMALLOC`
 - `WC_HSE_NO_DFLASH_WAIT` (default: off): Skip Flash `MCRS.DONE` wait before
   NVM-touching HSE services
 - `WC_HSE_FLASH_MCRS_ADDR` / `_DONE` (default: `IP_FLASH->MCRS` /
@@ -1044,8 +1046,8 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` value.
   D-cache clean/invalidate shims for non-RTD BSPs (`Cache_Ip.h` is skipped when
   both are user-defined)
 - `WC_HSE_DISABLE_CACHE_MANAGEMENT` (default: off): Make D-cache ops no-ops and
-  relax zero-copy 32B alignment gate (**only valid when D-cache is disabled or
-  all DMA memory is non-cacheable**)
+  relax the `wc_HSE_CanDma()` 32B alignment check (**only valid when D-cache is
+  disabled or all DMA memory is non-cacheable**)
 - `WC_HSE_PUBLIC` / `WOLFSSL_S32K3_HSE_PUBLIC` (default: off): Export low-level
   `wc_HSE_*` / `wc_MU_*` HAL APIs (hidden by default)
 - `XYIELD()` (default: `((void)0)`): Optional wait-loop yield hook (recommended
@@ -1059,7 +1061,8 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` value.
 - `WC_PRINTF_UART_CHANNEL` / `PRINTF_UART_CHANNEL` (default: `3`): UART
   channel/instance used by `wc_s32k3_printf()`
 - `WOLFSSL_S32K3_RTC` (default: off): Enable `wc_s32k3_current_time()`
-  (`WOLFSSL_USER_CURRTIME`) for benchmarks; does not wire `XTIME`
+  (seconds) and `current_time()` (`WOLFSSL_USER_CURRTIME`, scaled to
+  microseconds when `BENCH_MICROSECOND` is defined); does not wire `XTIME`
 - `WC_S32K3_NO_CURRENT_TIME` (default: off): Suppress the global
   `current_time()` wrapper under `WOLFSSL_S32K3_RTC` when another module already
   defines it
@@ -1090,9 +1093,12 @@ channel-saturation test counters under `WC_HSE_PUBLIC`.
   (`0x20000000`) or ITCM, which HSE DMA cannot access. Internal bounce buffers,
   heap descriptors, and attribute buffers are allocated with 32-byte line
   alignment and line-multiple padding (`WC_HSE_CACHE_LINE_BYTES = 32U`) so
-  `DCIMVAC` invalidations never touch neighboring heap metadata. The zero-copy
-  fast path is taken only when both pointer and length are 32-byte aligned
-  inside `[WC_HSE_DMA_REACHABLE_BASE, WC_HSE_DMA_REACHABLE_END)`.
+  `DCIMVAC` invalidations never touch neighboring heap metadata. When
+  `WC_HSE_DMA_REACHABLE_BASE` / `_END` are set, `wc_HSE_CanDma()` requires both
+  pointer and length to be 32-byte aligned inside `[BASE, END)`; RNG/SEED still
+  DMA into port-owned quarantined bounce buffers (heap, or static per-channel
+  `WC_HSE_NC_ATTR` slots under `WC_HSE_NO_ALLOC`) so late DMA on timeout never
+  targets caller memory.
 - **Non-cacheable linker section:** Defining `WC_HSE_ENABLE_SHARED_MEM` places
   static MU descriptors in `WC_HSE_NC_SECTION` (default `".non_cacheable_bss"`).
   Your linker script and MPU configuration must place that input section in
@@ -1130,10 +1136,10 @@ channel-saturation test counters under `WC_HSE_PUBLIC`.
   flush D-cache back to SRAM, and free the parked buffers once HSE completes
   (`wc_S32K3_CryptoCb_UnRegisterDevice()` also runs a best-effort reclaim
   sweep). Any non-NULL `heap` hint passed to RNG/HAL functions must remain valid
-  until quarantined channels are reclaimed, and zero-copy
-  (`WC_HSE_DMA_REACHABLE_BASE`/`_END`) callers must keep caller-owned DMA output
-  buffers alive after `WC_TIMEOUT_E` / `WC_HSE_SRV_RSP_TIMEOUT` until the
-  channel is reclaimed.
+  until quarantined channels are reclaimed. All RNG HAL and CryptoCB RNG/SEED
+  APIs DMA exclusively into port-owned quarantined bounce buffers (heap or,
+  under `WC_HSE_NO_ALLOC`, static per-channel `WC_HSE_NC_ATTR`) so timeouts
+  never leave late HSE DMA writing into caller-owned memory.
 - **Transport lifecycle:** `wc_HSE_Init()` MU interrupt configuration, per-MU
   mutexes, and the optional `wc_s32k3_printf_init()` mutex are one-time
   process-lifetime resources preserved across `wolfCrypt_Cleanup()` and

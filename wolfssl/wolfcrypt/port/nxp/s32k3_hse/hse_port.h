@@ -206,6 +206,16 @@ typedef struct wc_HSE_Context wc_HSE_Context_t;
 #if (WC_HSE_MU_NUM_CHANNELS < 2) || (WC_HSE_MU_NUM_CHANNELS > 7)
     #error "WC_HSE_MU_NUM_CHANNELS must be between 2 and 7"
 #endif
+#ifdef MU_TR_COUNT
+    #if (WC_HSE_MU_NUM_CHANNELS > MU_TR_COUNT)
+        #error "WC_HSE_MU_NUM_CHANNELS exceeds MU_TR_COUNT"
+    #endif
+#endif
+#ifdef MU_RR_COUNT
+    #if (WC_HSE_MU_NUM_CHANNELS > MU_RR_COUNT)
+        #error "WC_HSE_MU_NUM_CHANNELS exceeds MU_RR_COUNT"
+    #endif
+#endif
 
 /* Default MU instance for simple (non-_ex) HAL wrappers. */
 #ifndef WC_HSE_MU_DEFAULT
@@ -780,8 +790,8 @@ WC_HSE_API unsigned int wc_HSE_Init(void);
 #endif
 
 /* Low-level HSE RNG HAL (max 512 B/call; _Fast=DRG3, _Secure=DRG4, _MostSecure
- * =PTG3; _alloc=bounce, _native=zero-copy). *_ex takes an owned channel;
- * non-_ex auto-inits and acquires a channel on WC_HSE_MU_DEFAULT. */
+ * =PTG3; _alloc=heap bounce, _native=DMA-window checked + port-owned bounce).
+ * *_ex takes an owned channel; non-_ex auto-inits on WC_HSE_MU_DEFAULT. */
 #if defined(WOLFSSL_S32K3_TRNG) && \
     (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
 WC_HSE_API uint32_t wc_HSE_GetRandomNumbers_ex(uint8_t muInstance,

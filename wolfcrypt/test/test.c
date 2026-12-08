@@ -109601,9 +109601,11 @@ static wc_test_ret_t cryptoCbBusyUnregisterTest(int origDevId)
         return WC_TEST_RET_ENC_NC;
     }
 
-    /* Skip full wolfCrypt_Cleanup() when a caller-registered device is
-     * active, since cleanup unregisters all devices including origDevId. */
-    if (origDevId != INVALID_DEVID) {
+    /* Skip full wolfCrypt_Cleanup() when any caller-registered device is
+     * active (even under WC_NO_DEFAULT_DEVID), since cleanup unregisters all
+     * devices. CRYPTOCB_BUSY_TEST_DEVID was already unregistered above. */
+    if (origDevId != INVALID_DEVID ||
+        wc_CryptoCb_GetDevIdAtIndex(0) != INVALID_DEVID) {
         return 0;
     }
 

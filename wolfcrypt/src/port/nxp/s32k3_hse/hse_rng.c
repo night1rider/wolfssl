@@ -52,7 +52,17 @@ uint32_t wc_HSE_GetRandomNumbers_alloc_ex(uint8_t muInstance,
     const uint8_t *segSrcs[1];
     uint8_t *segPtrs[1];
 
-    if (pOutput == NULL || numBytes == 0U) {
+    if (pOutput == NULL || numBytes == 0U ||
+        numBytes > WC_HSE_RNG_MAX_SIZE) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    /* Allocate descriptor BEFORE bounce buffer so WC_HSE_CACHE_CLEAN(hseBuf)
+     * inside wc_HSE_BufferSetup_ex() executes after all XMALLOC metadata writes
+     * (belt-and-suspenders alongside WC_HSE_STRICT_CACHE_ALIGN). */
+    srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_RANDOM_NUM,
+                                          muInstance, requestedCh, heap);
+    if (srvDesc == NULL) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
@@ -62,14 +72,8 @@ uint32_t wc_HSE_GetRandomNumbers_alloc_ex(uint8_t muInstance,
     response = wc_HSE_BufferSetup_ex(1, segSizes, segSrcs, &hseBuf, segPtrs,
                                      heap);
     if (response != WC_HSE_SRV_RSP_OK) {
+        wc_HSE_Cleanup_ex(srvDesc, heap);
         return response;
-    }
-
-    srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_RANDOM_NUM,
-                                          muInstance, requestedCh, heap);
-    if (srvDesc == NULL) {
-        wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
-        return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
     srvDesc->hseSrv.getRandomNumReq.rngClass        = rngClass;
@@ -101,6 +105,88 @@ uint32_t wc_HSE_GetRandomNumbers_alloc_ex(uint8_t muInstance,
     wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
     return WC_HSE_SRV_RSP_OK;
 }
+#else /* WC_HSE_NO_ALLOC */
+/* Static per-(MU, channel) non-cacheable bounce slots used when dynamic
+ * allocation is disabled. Each 64B slot (2 cache lines) stays quarantined via
+ * s_abandoned[mu][ch] on timeout until drained, so HSE DMA never targets
+ * caller-owned or DRBG seed memory. */
+#define WC_HSE_RNG_STATIC_CHUNK 64U
+
+static uint8_t s_rngBounce[WC_HSE_NUM_MU_INSTANCES]
+                          [WC_HSE_MU_NUM_CHANNELS]
+                          [WC_HSE_RNG_STATIC_CHUNK] WC_HSE_NC_ATTR;
+
+static uint32_t wc_HSE_GetRandomNumbers_static_ex(uint8_t muInstance,
+                                                  int8_t requestedCh,
+                                                  uint8_t *pOutput,
+                                                  uint32_t numBytes,
+                                                  uint8_t rngClass,
+                                                  void* heap)
+{
+    uint32_t offset = 0U;
+    uint32_t remaining;
+
+    if (pOutput == NULL ||
+        numBytes > WC_HSE_RNG_MAX_SIZE ||
+        muInstance >= WC_HSE_NUM_MU_INSTANCES ||
+        requestedCh < 0 ||
+        requestedCh >= WC_HSE_MU_NUM_CHANNELS) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    remaining = numBytes;
+    while (remaining > 0U) {
+        volatile wc_hseSrvDescriptor_t *srvDesc;
+        uint8_t *bounce;
+        uint32_t chunk = (remaining > WC_HSE_RNG_STATIC_CHUNK)
+                         ? WC_HSE_RNG_STATIC_CHUNK : remaining;
+        uint32_t response;
+        int      sendRet;
+
+        srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_RANDOM_NUM,
+                                              muInstance, requestedCh, heap);
+        if (srvDesc == NULL) {
+            wc_ForceZero(pOutput, offset);
+            return WC_HSE_SRV_RSP_INVALID_PARAM;
+        }
+
+        bounce = s_rngBounce[muInstance][requestedCh];
+        srvDesc->hseSrv.getRandomNumReq.rngClass        = rngClass;
+        srvDesc->hseSrv.getRandomNumReq.randomNumLength = chunk;
+        srvDesc->hseSrv.getRandomNumReq.pRandomNum =
+            (uint32_t)(uintptr_t)bounce;
+
+        WC_HSE_CACHE_CLEAN(bounce, WC_HSE_RNG_STATIC_CHUNK);
+        sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
+                                            (wc_hseSrvDescriptor_t*)srvDesc,
+                                            &response);
+        if (sendRet != 0) {
+            wc_ForceZero(pOutput, offset);
+            if (response == WC_HSE_SRV_RSP_TIMEOUT) {
+                /* Channel stays quarantined in s_abandoned until late reply
+                 * drains, keeping this s_rngBounce slot HSE-owned and zeroized
+                 * on reclaim without freeing static storage. */
+                wc_HSE_AbandonChannelStatic_ex(muInstance, requestedCh, srvDesc,
+                                               bounce, WC_HSE_RNG_STATIC_CHUNK,
+                                               heap);
+            }
+            else {
+                wc_HSE_Cleanup_ex(srvDesc, heap);
+            }
+            return response;
+        }
+
+        WC_HSE_CACHE_INVALIDATE(bounce, WC_HSE_RNG_STATIC_CHUNK);
+        XMEMCPY(pOutput + offset, bounce, chunk);
+        wc_ForceZero(bounce, chunk);
+        WC_HSE_CACHE_CLEAN(bounce, WC_HSE_RNG_STATIC_CHUNK);
+        wc_HSE_Cleanup_ex(srvDesc, heap);
+        offset    += chunk;
+        remaining -= chunk;
+    }
+
+    return WC_HSE_SRV_RSP_OK;
+}
 #endif /* !WC_HSE_NO_ALLOC */
 
 #ifdef WC_HSE_ZERO_COPY_ENABLED
@@ -109,53 +195,21 @@ uint32_t wc_HSE_GetRandomNumbers_native_ex(uint8_t muInstance,
                                            uint8_t *pOutput, uint32_t numBytes,
                                            uint8_t rngClass, void* heap)
 {
-    volatile wc_hseSrvDescriptor_t *srvDesc;
-    uint32_t response;
-    int      sendRet;
-
     if (pOutput == NULL || numBytes == 0U ||
         !wc_HSE_CanDma(pOutput, numBytes)) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
-    srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_RANDOM_NUM,
-                                          muInstance, requestedCh, heap);
-    if (srvDesc == NULL) {
-        return WC_HSE_SRV_RSP_INVALID_PARAM;
-    }
-
-    srvDesc->hseSrv.getRandomNumReq.rngClass        = rngClass;
-    srvDesc->hseSrv.getRandomNumReq.randomNumLength = numBytes;
-    srvDesc->hseSrv.getRandomNumReq.pRandomNum =
-        (uint32_t)(uintptr_t)pOutput;
-
-    /* Clean cache lines before HSE DMA writes so no dirty eviction overwrites
-     * HSE output. */
-    WC_HSE_CACHE_CLEAN(pOutput, numBytes);
-
-    sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
-                                        (wc_hseSrvDescriptor_t*)srvDesc,
-                                        &response);
-
-    if (sendRet != 0) {
-        WOLFSSL_HSE_DEBUG_PRINTF(
-            "ERROR: GetRandomNumbers_native failed: 0x%08X\n",
-            (unsigned)response);
-        if (response == WC_HSE_SRV_RSP_TIMEOUT) {
-            /* Keep srvDesc quarantined until late response is drained; pOutput
-             * is caller-owned. */
-            wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc, NULL,
-                                     0U, heap);
-        }
-        else {
-            wc_HSE_Cleanup_ex(srvDesc, heap);
-        }
-        return response;
-    }
-
-    WC_HSE_CACHE_INVALIDATE(pOutput, numBytes);
-    wc_HSE_Cleanup_ex(srvDesc, heap);
-    return WC_HSE_SRV_RSP_OK;
+    /* Always DMA into a port-owned quarantined bounce buffer (never caller
+     * memory) so a timeout cannot leave late HSE DMA writing into freed or
+     * out-of-scope caller storage. */
+#ifdef WC_HSE_NO_ALLOC
+    return wc_HSE_GetRandomNumbers_static_ex(muInstance, requestedCh,
+                                             pOutput, numBytes, rngClass, heap);
+#else
+    return wc_HSE_GetRandomNumbers_alloc_ex(muInstance, requestedCh,
+                                            pOutput, numBytes, rngClass, heap);
+#endif
 }
 #endif /* WC_HSE_ZERO_COPY_ENABLED */
 
@@ -163,24 +217,13 @@ uint32_t wc_HSE_GetRandomNumbers_ex(uint8_t muInstance, int8_t requestedCh,
                                     uint8_t *pOutput, uint32_t numBytes,
                                     uint8_t rngClass, void* heap)
 {
-    if (pOutput == NULL || numBytes == 0) {
+    if (pOutput == NULL || numBytes == 0U) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
-#ifdef WC_HSE_ZERO_COPY_ENABLED
-    if (wc_HSE_CanDma(pOutput, numBytes)) {
-        return wc_HSE_GetRandomNumbers_native_ex(muInstance, requestedCh,
-                                                 pOutput, numBytes, rngClass,
-                                                 heap);
-    }
-#endif
-
 #ifdef WC_HSE_NO_ALLOC
-    (void)muInstance;
-    (void)requestedCh;
-    (void)rngClass;
-    (void)heap;
-    return WC_HSE_SRV_RSP_INVALID_PARAM;
+    return wc_HSE_GetRandomNumbers_static_ex(muInstance, requestedCh,
+                                             pOutput, numBytes, rngClass, heap);
 #else
     return wc_HSE_GetRandomNumbers_alloc_ex(muInstance, requestedCh,
                                             pOutput, numBytes, rngClass, heap);
@@ -421,6 +464,15 @@ int wc_s32k3_trng_ex(byte* output, word32 sz,
     uint32_t bytesRemaining;
     uint32_t offset;
     uint32_t chunkSize;
+#ifdef WC_HSE_NO_ALLOC
+    #if (WC_HSE_RNG_STATIC_CHUNK < WC_HSE_RNG_MAX_SIZE)
+    const uint32_t maxChunk = WC_HSE_RNG_STATIC_CHUNK;
+    #else
+    const uint32_t maxChunk = WC_HSE_RNG_MAX_SIZE;
+    #endif
+#else
+    const uint32_t maxChunk = WC_HSE_RNG_MAX_SIZE;
+#endif
 
     if (sz == 0) {
         return 0;
@@ -430,24 +482,29 @@ int wc_s32k3_trng_ex(byte* output, word32 sz,
     offset = 0;
 
     while (bytesRemaining > 0) {
-        if (bytesRemaining > WC_HSE_RNG_MAX_SIZE) {
-            chunkSize = WC_HSE_RNG_MAX_SIZE;
+        if (bytesRemaining > maxChunk) {
+            chunkSize = maxChunk;
         }
         else {
             chunkSize = bytesRemaining;
         }
 
-        hse_response = wc_HSE_GetRandomNumbers_ex(mu, channel,
-                                                  output + offset, chunkSize,
-                                                  rngClass, heap);
+        /* Always DMA into a port-owned bounce buffer (never caller/seed RAM)
+         * so a timeout cannot leave late HSE DMA writing into freed DRBG seed
+         * or popped stack memory. */
+#ifdef WC_HSE_NO_ALLOC
+        hse_response = wc_HSE_GetRandomNumbers_static_ex(
+            mu, channel, output + offset, chunkSize, rngClass, heap);
+#else
+        hse_response = wc_HSE_GetRandomNumbers_alloc_ex(
+            mu, channel, output + offset, chunkSize, rngClass, heap);
+#endif
         if (hse_response != WC_HSE_SRV_RSP_OK) {
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "HSE RNG failed (mu=%u class=%u): 0x%08X\r\n",
                 (unsigned)mu, (unsigned)rngClass,
                 (unsigned int)hse_response);
-            /* Scrub only already-completed chunks [0, offset); leave the
-             * current chunk untouched in case a zero-copy timeout is still
-             * receiving HSE DMA into output + offset. */
+            /* Scrub any already-completed chunks [0, offset) before error. */
             wc_ForceZero(output, offset);
             if (hse_response == WC_HSE_SRV_RSP_TIMEOUT) {
                 return WC_TIMEOUT_E;

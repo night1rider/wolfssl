@@ -136,12 +136,17 @@ word16 wc_HSE_IdGetFlags(const byte* id)
  * ===========================================================================*/
 
 #ifndef WC_HSE_SINGLE_THREADED
+#define WC_HSE_MAX_TICKET_QUEUE  64U
+
 /* Per-MU FIFO ticket lock. Trailing pad + alignment keep locks[0] and
- * locks[1] on different cache lines. */
+ * locks[1] on different cache lines. cancelled_mask bit k (1..63) marks a
+ * timed-out waiter at ticket (now_serving + k) so head retirement skips it. */
 typedef struct {
     volatile uint32_t next_ticket;
     volatile uint32_t now_serving;
-    uint8_t           _pad[WC_HSE_CACHE_LINE_BYTES - 2U * sizeof(uint32_t)];
+    uint64_t          cancelled_mask;
+    uint8_t           _pad[WC_HSE_CACHE_LINE_BYTES -
+                           (2U * sizeof(uint32_t)) - sizeof(uint64_t)];
 } WC_HSE_ALIGNED(WC_HSE_CACHE_LINE_BYTES) wc_HSE_TicketLock_t;
 
 /* Per-channel claim byte (0=free, 1=claimed). */
@@ -349,6 +354,9 @@ typedef struct {
     uint8_t*  buf;
     uint32_t  bufOrigSize;
     void*     heap;
+#ifdef WC_HSE_NO_ALLOC
+    uint8_t   bufStatic;
+#endif
     uint8_t   active;
 } wc_HSE_AbandonedSlot_t;
 
@@ -422,6 +430,9 @@ static int wc_HSE_TryReclaimAbandoned(uint8_t muInstance, int8_t channel,
     slot->buf         = NULL;
     slot->bufOrigSize = 0U;
     slot->heap        = NULL;
+#ifdef WC_HSE_NO_ALLOC
+    slot->bufStatic   = 0U;
+#endif
     slot->active      = 0U;
     return 1;
 }
@@ -430,11 +441,24 @@ static void wc_HSE_FreeReclaimed(wc_HSE_AbandonedSlot_t* slot)
 {
     if (slot->active) {
         wc_HSE_Cleanup_ex(slot->desc, slot->heap);
-        wc_HSE_DmaFree(slot->buf, slot->bufOrigSize, slot->heap);
+#ifdef WC_HSE_NO_ALLOC
+        if (slot->bufStatic) {
+            WC_HSE_CACHE_INVALIDATE(slot->buf, slot->bufOrigSize);
+            wc_ForceZero(slot->buf, slot->bufOrigSize);
+            WC_HSE_CACHE_CLEAN(slot->buf, slot->bufOrigSize);
+        }
+        else
+#endif
+        {
+            wc_HSE_DmaFree(slot->buf, slot->bufOrigSize, slot->heap);
+        }
         slot->desc        = NULL;
         slot->buf         = NULL;
         slot->bufOrigSize = 0U;
         slot->heap        = NULL;
+#ifdef WC_HSE_NO_ALLOC
+        slot->bufStatic   = 0U;
+#endif
         slot->active      = 0U;
     }
 }
@@ -442,22 +466,28 @@ static void wc_HSE_FreeReclaimed(wc_HSE_AbandonedSlot_t* slot)
 static WC_INLINE void wc_HSE_RecordAbandonedSlot(
     wc_HSE_AbandonedSlot_t* slot,
     volatile wc_hseSrvDescriptor_t *srvDesc,
-    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap)
+    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap, uint8_t bufStatic)
 {
+#ifndef WC_HSE_NO_ALLOC
+    (void)bufStatic;
+#endif
     if (!slot->active) {
         slot->desc        = srvDesc;
         slot->buf         = dmaBuf;
         slot->bufOrigSize = dmaBufOrigSize;
         slot->heap        = heap;
+#ifdef WC_HSE_NO_ALLOC
+        slot->bufStatic   = bufStatic;
+#endif
         WC_HSE_MEMORY_BARRIER();
         slot->active      = 1U;
     }
 }
 
-void wc_HSE_AbandonChannel_ex(uint8_t muInstance, int8_t channel,
-                              volatile wc_hseSrvDescriptor_t *srvDesc,
-                              uint8_t *dmaBuf, uint32_t dmaBufOrigSize,
-                              void* heap)
+static void wc_HSE_AbandonChannelImpl(uint8_t muInstance, int8_t channel,
+                                      volatile wc_hseSrvDescriptor_t *srvDesc,
+                                      uint8_t *dmaBuf, uint32_t dmaBufOrigSize,
+                                      void* heap, uint8_t bufStatic)
 {
     wc_HSE_AbandonedSlot_t* slot;
 
@@ -470,19 +500,42 @@ void wc_HSE_AbandonChannel_ex(uint8_t muInstance, int8_t channel,
 #ifndef WC_HSE_SINGLE_THREADED
     if (wc_HSE_EnsureMuMutexes() == 0 &&
         wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
-        wc_HSE_RecordAbandonedSlot(slot, srvDesc, dmaBuf, dmaBufOrigSize, heap);
+        wc_HSE_RecordAbandonedSlot(slot, srvDesc, dmaBuf, dmaBufOrigSize, heap,
+                                   bufStatic);
         wc_UnLockMutex(&s_mu_mutex[muInstance]);
     }
     else {
         /* Caller still holds *claim == 1 on (muInstance, channel); record
          * with a barrier before release so pointers are never dropped. */
-        wc_HSE_RecordAbandonedSlot(slot, srvDesc, dmaBuf, dmaBufOrigSize, heap);
+        wc_HSE_RecordAbandonedSlot(slot, srvDesc, dmaBuf, dmaBufOrigSize, heap,
+                                   bufStatic);
         WC_HSE_MEMORY_BARRIER();
     }
 #else
-    wc_HSE_RecordAbandonedSlot(slot, srvDesc, dmaBuf, dmaBufOrigSize, heap);
+    wc_HSE_RecordAbandonedSlot(slot, srvDesc, dmaBuf, dmaBufOrigSize, heap,
+                               bufStatic);
 #endif
 }
+
+void wc_HSE_AbandonChannel_ex(uint8_t muInstance, int8_t channel,
+                              volatile wc_hseSrvDescriptor_t *srvDesc,
+                              uint8_t *dmaBuf, uint32_t dmaBufOrigSize,
+                              void* heap)
+{
+    wc_HSE_AbandonChannelImpl(muInstance, channel, srvDesc, dmaBuf,
+                              dmaBufOrigSize, heap, 0U);
+}
+
+#ifdef WC_HSE_NO_ALLOC
+void wc_HSE_AbandonChannelStatic_ex(uint8_t muInstance, int8_t channel,
+                                    volatile wc_hseSrvDescriptor_t *srvDesc,
+                                    uint8_t *staticBuf, uint32_t staticBufSize,
+                                    void* heap)
+{
+    wc_HSE_AbandonChannelImpl(muInstance, channel, srvDesc, staticBuf,
+                              staticBufSize, heap, 1U);
+}
+#endif
 
 void wc_HSE_ReclaimAllAbandoned(void)
 {
@@ -538,6 +591,79 @@ static WC_INLINE void wc_HSE_TicketAdvance(volatile uint32_t* counter)
         (*counter)++;
     }
 }
+/* Caller holds s_mu_mutex[muInstance] and owns head-of-queue ticket (or is the
+ * sole head owner retiring under a broken mutex). Advance now_serving past our
+ * ticket and any already-cancelled successor tickets. */
+static void wc_HSE_TicketRetireHeadLocked(wc_HSE_TicketLock_t* tl)
+{
+    do {
+        wc_HSE_TicketAdvance(&tl->now_serving);
+        tl->cancelled_mask >>= 1;
+    } while ((tl->cancelled_mask & 1ULL) != 0ULL);
+}
+
+/* Caller holds s_mu_mutex[muInstance]. Issue a FIFO ticket if queue depth is
+ * below WC_HSE_MAX_TICKET_QUEUE (64, so every non-head offset fits in the
+ * 64-bit cancelled_mask). Returns 0 on success, -1 if queue is full. */
+static int wc_HSE_TakeTicketLocked(wc_HSE_TicketLock_t* tl,
+                                   uint32_t* outTicket)
+{
+    if ((uint32_t)(tl->next_ticket - tl->now_serving) >=
+        WC_HSE_MAX_TICKET_QUEUE) {
+        return -1;
+    }
+    *outTicket = tl->next_ticket;
+    wc_HSE_TicketAdvance(&tl->next_ticket);
+    return 0;
+}
+
+/* Spin-yield until my_ticket reaches head of queue, counting queue residence
+ * toward the caller's single WC_HSE_MU_TIMEOUT budget (*waitCountIO). If the
+ * budget expires while still queued, mark our bit in cancelled_mask so head
+ * retirement skips us without stranding later waiters. */
+static int wc_HSE_WaitForTicketTurn(uint8_t muInstance,
+                                    wc_HSE_TicketLock_t* tl,
+                                    uint32_t my_ticket,
+                                    uint32_t* waitCountIO)
+{
+    uint32_t waitCount = *waitCountIO;
+
+    while (1) {
+        if (wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
+            if (tl->now_serving == my_ticket) {
+                wc_UnLockMutex(&s_mu_mutex[muInstance]);
+                *waitCountIO = waitCount;
+                return 0;
+            }
+            waitCount++;
+            if (waitCount >= WC_HSE_MU_TIMEOUT) {
+                uint32_t delta = (uint32_t)(my_ticket - tl->now_serving);
+                tl->cancelled_mask |= (1ULL << delta);
+                wc_UnLockMutex(&s_mu_mutex[muInstance]);
+                return WC_HW_E;
+            }
+            wc_UnLockMutex(&s_mu_mutex[muInstance]);
+        }
+        else {
+            waitCount++;
+            if (waitCount >= WC_HSE_MU_TIMEOUT) {
+                /* Broken mutex: wait until our ticket reaches head of queue
+                 * (polling volatile now_serving with barriers) and retire it
+                 * so later waiters are never stranded. */
+                WC_HSE_MEMORY_BARRIER();
+                while (tl->now_serving != my_ticket) {
+                    WC_HSE_YIELD();
+                    WC_HSE_MEMORY_BARRIER();
+                }
+                wc_HSE_TicketRetireHeadLocked(tl);
+                WC_HSE_MEMORY_BARRIER();
+                return BAD_MUTEX_E;
+            }
+        }
+        WC_HSE_YIELD();
+    }
+}
+
 /* Caller holds s_mu_mutex[muInstance] and owns head-of-queue ticket.
  * Claims a clean (or newly reclaimed) channel and advances now_serving. */
 static int8_t wc_HSE_TryClaimChannelLocked(
@@ -555,7 +681,7 @@ static int8_t wc_HSE_TryClaimChannelLocked(
                 ? wc_HSE_TryReclaimAbandoned(muInstance, ch, reclaimedOut)
                 : wc_MU_IsChannelClean(muInstance, ch))) {
             *claim = 1;
-            wc_HSE_TicketAdvance(&tl->now_serving);
+            wc_HSE_TicketRetireHeadLocked(tl);
 #if defined(WOLFSSL_S32K3_DEBUG_TICKETS) && !defined(WC_HSE_SINGLE_THREADED)
             wc_HSE_ProbeChannelSaturation(muInstance);
 #endif
@@ -576,7 +702,7 @@ static int8_t wc_HSE_TryClaimStreamLocked(uint8_t muInstance,
         claim = &s_stream_claims[muInstance].claims[sid];
         if (*claim == 0) {
             *claim = 1;
-            wc_HSE_TicketAdvance(&tl->now_serving);
+            wc_HSE_TicketRetireHeadLocked(tl);
             return (int8_t)sid;
         }
     }
@@ -685,8 +811,10 @@ int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
     if (wc_LockMutex(&s_mu_mutex[muInstance]) != 0) {
         return BAD_MUTEX_E;
     }
-    my_ticket = tl->next_ticket;
-    wc_HSE_TicketAdvance(&tl->next_ticket);
+    if (wc_HSE_TakeTicketLocked(tl, &my_ticket) != 0) {
+        wc_UnLockMutex(&s_mu_mutex[muInstance]);
+        return WC_HW_E;
+    }
     if (tl->now_serving == my_ticket) {
         ch = wc_HSE_TryClaimChannelLocked(muInstance, scanStart, scanEnd,
                                           tl, &reclaimed);
@@ -702,41 +830,17 @@ int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
         wc_UnLockMutex(&s_mu_mutex[muInstance]);
     }
 
-    /* (2) Spin-yield until it is our turn (bounded against mutex failures). */
+    /* (2) Spin-yield until it is our turn, counting toward the total budget. */
     waitCount = 0;
-    while (!atHead) {
-        uint32_t now;
-        if (wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
-            now = tl->now_serving;
-            wc_UnLockMutex(&s_mu_mutex[muInstance]);
-            if (now == my_ticket) {
-                break;
-            }
-            waitCount = 0;
+    if (!atHead) {
+        ret = wc_HSE_WaitForTicketTurn(muInstance, tl, my_ticket, &waitCount);
+        if (ret != 0) {
+            return ret;
         }
-        else {
-            waitCount++;
-            if (waitCount >= WC_HSE_MU_TIMEOUT) {
-                /* Wait until our ticket reaches head of queue (polling
-                 * volatile now_serving with barriers) and retire it so later
-                 * waiters are never stranded by a broken mutex. */
-                WC_HSE_MEMORY_BARRIER();
-                while (tl->now_serving != my_ticket) {
-                    WC_HSE_YIELD();
-                    WC_HSE_MEMORY_BARRIER();
-                }
-                wc_HSE_TicketAdvance(&tl->now_serving);
-                WC_HSE_MEMORY_BARRIER();
-                return BAD_MUTEX_E;
-            }
-        }
-        WC_HSE_YIELD();
     }
 
-    /* (3) Head of queue: claim a clean channel and advance now_serving.
-     * Bounded by WC_HSE_MU_TIMEOUT so wedged channels cannot hang callers or
-     * starve later waiters in the FIFO queue. */
-    waitCount = 0;
+    /* (3) Head of queue: claim a clean channel and retire our ticket.
+     * Remaining budget is (WC_HSE_MU_TIMEOUT - waitCount). */
     while (1) {
         if (wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
             ch = wc_HSE_TryClaimChannelLocked(muInstance, scanStart, scanEnd,
@@ -751,14 +855,14 @@ int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
         waitCount++;
         if (waitCount >= WC_HSE_MU_TIMEOUT) {
             if (wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
-                wc_HSE_TicketAdvance(&tl->now_serving);
+                wc_HSE_TicketRetireHeadLocked(tl);
                 wc_UnLockMutex(&s_mu_mutex[muInstance]);
                 return WC_HW_E;
             }
             /* Head-of-queue owner retires its own ticket with a barrier so
              * later waiters are not stranded by a broken mutex. */
             WC_HSE_MEMORY_BARRIER();
-            wc_HSE_TicketAdvance(&tl->now_serving);
+            wc_HSE_TicketRetireHeadLocked(tl);
             WC_HSE_MEMORY_BARRIER();
             return BAD_MUTEX_E;
         }
@@ -825,8 +929,10 @@ int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
     if (wc_LockMutex(&s_mu_mutex[muInstance]) != 0) {
         return BAD_MUTEX_E;
     }
-    my_ticket = tl->next_ticket;
-    wc_HSE_TicketAdvance(&tl->next_ticket);
+    if (wc_HSE_TakeTicketLocked(tl, &my_ticket) != 0) {
+        wc_UnLockMutex(&s_mu_mutex[muInstance]);
+        return WC_HW_E;
+    }
     if (tl->now_serving == my_ticket) {
         sid = wc_HSE_TryClaimStreamLocked(muInstance, tl);
         wc_UnLockMutex(&s_mu_mutex[muInstance]);
@@ -841,36 +947,13 @@ int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
     }
 
     waitCount = 0;
-    while (!atHead) {
-        uint32_t now;
-        if (wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
-            now = tl->now_serving;
-            wc_UnLockMutex(&s_mu_mutex[muInstance]);
-            if (now == my_ticket) {
-                break;
-            }
-            waitCount = 0;
+    if (!atHead) {
+        ret = wc_HSE_WaitForTicketTurn(muInstance, tl, my_ticket, &waitCount);
+        if (ret != 0) {
+            return ret;
         }
-        else {
-            waitCount++;
-            if (waitCount >= WC_HSE_MU_TIMEOUT) {
-                /* Wait until our ticket reaches head of queue (polling
-                 * volatile now_serving with barriers) and retire it so later
-                 * waiters are never stranded by a broken mutex. */
-                WC_HSE_MEMORY_BARRIER();
-                while (tl->now_serving != my_ticket) {
-                    WC_HSE_YIELD();
-                    WC_HSE_MEMORY_BARRIER();
-                }
-                wc_HSE_TicketAdvance(&tl->now_serving);
-                WC_HSE_MEMORY_BARRIER();
-                return BAD_MUTEX_E;
-            }
-        }
-        WC_HSE_YIELD();
     }
 
-    waitCount = 0;
     while (1) {
         if (wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
             sid = wc_HSE_TryClaimStreamLocked(muInstance, tl);
@@ -883,14 +966,14 @@ int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
         waitCount++;
         if (waitCount >= WC_HSE_MU_TIMEOUT) {
             if (wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
-                wc_HSE_TicketAdvance(&tl->now_serving);
+                wc_HSE_TicketRetireHeadLocked(tl);
                 wc_UnLockMutex(&s_mu_mutex[muInstance]);
                 return WC_HW_E;
             }
             /* Head-of-queue owner retires its own ticket with a barrier so
              * later waiters are not stranded by a broken mutex. */
             WC_HSE_MEMORY_BARRIER();
-            wc_HSE_TicketAdvance(&tl->now_serving);
+            wc_HSE_TicketRetireHeadLocked(tl);
             WC_HSE_MEMORY_BARRIER();
             return BAD_MUTEX_E;
         }
@@ -1002,11 +1085,13 @@ void wc_HSE_DebugSeedTickets(uint8_t muInstance, uint32_t value)
     }
 
     lock = &s_channel_locks[muInstance];
-    lock->next_ticket = value;
-    lock->now_serving = value;
+    lock->next_ticket    = value;
+    lock->now_serving    = value;
+    lock->cancelled_mask = 0ULL;
     lock = &s_stream_locks[muInstance];
-    lock->next_ticket = value;
-    lock->now_serving = value;
+    lock->next_ticket    = value;
+    lock->now_serving    = value;
+    lock->cancelled_mask = 0ULL;
 
     wc_UnLockMutex(&s_mu_mutex[muInstance]);
 }
@@ -1150,6 +1235,7 @@ int wc_MU_SendRequest(uint8_t muInstance, int8_t channel,
                       wc_hseSrvDescriptor_t *pDescriptor)
 {
     uint32_t muBase;
+    uint32_t fsr_addr;
     uint32_t tsr_addr;
     uint32_t tr_addr;
     uint32_t chMask;
@@ -1166,10 +1252,15 @@ int wc_MU_SendRequest(uint8_t muInstance, int8_t channel,
         return -1;
     }
     chMask   = 1UL << (uint32_t)channel;
+    fsr_addr = muBase + WC_MU_FSR_OFFSET;
     tsr_addr = muBase + WC_MU_TSR_OFFSET;
     tr_addr  = muBase + WC_MU_TR_OFFSET + ((uint32_t)channel * 4U);
 
-    while ((WC_MU_REG_READ32(tsr_addr) & chMask) == 0UL) {
+    /* Wait for both TX register empty (TSR) and channel not busy (FSR) before
+     * submitting, which is required when reusing a channel across multi-chunk
+     * calls or transient retries. */
+    while (((WC_MU_REG_READ32(tsr_addr) & chMask) == 0UL) ||
+           ((WC_MU_REG_READ32(fsr_addr) & chMask) != 0UL)) {
         count++;
         if (count >= WC_HSE_MU_TIMEOUT) {
             WOLFSSL_HSE_DEBUG_PRINTF(
@@ -1633,13 +1724,11 @@ static void* wc_HSE_DmaAlloc(uint32_t size, void* heap, uint32_t* outPaddedSize)
     rawSlot = (void**)(alignedAddr - sizeof(void*));
     *rawSlot = (void*)raw;
 
-    if (outPaddedSize != NULL) {
-        *outPaddedSize = paddedSize;
-    }
+    *outPaddedSize = paddedSize;
     return (void*)alignedAddr;
 #else
     void* ptr = XMALLOC(size, heap, DYNAMIC_TYPE_TMP_BUFFER);
-    if (ptr != NULL && outPaddedSize != NULL) {
+    if (ptr != NULL) {
         *outPaddedSize = size;
     }
     return ptr;
@@ -1780,10 +1869,12 @@ volatile wc_hseSrvDescriptor_t*
         return NULL;
     }
 #else
+    uint32_t descPadded;
     (void)muInstance;
     (void)channel;
     srvDesc = (volatile wc_hseSrvDescriptor_t*)wc_HSE_DmaAlloc(
-        (uint32_t)sizeof(wc_hseSrvDescriptor_t), heap, NULL);
+        (uint32_t)sizeof(wc_hseSrvDescriptor_t), heap, &descPadded);
+    (void)descPadded;
     if (srvDesc == NULL) {
         return NULL;
     }
