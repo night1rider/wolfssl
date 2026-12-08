@@ -114,6 +114,20 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
                 infoArg->hash.type, WC_DEFAULT_SHA_DEVID);
             return WC_S32_CRYPTOCB_SHA(infoArg);
 #endif
+#ifdef WC_S32_CRYPTOCB_AES
+        case WC_ALGO_TYPE_CIPHER:
+            WOLFSSL_S32K3_DEBUG_PRINTF(
+                "Crypto CB CIPHER (%d)\r\n", infoArg->cipher.type);
+            ret = WC_S32_CRYPTOCB_AES(infoArg);
+            break;
+#endif
+#ifdef WC_S32_CRYPTOCB_SETKEY
+        case WC_ALGO_TYPE_SETKEY:
+            WOLFSSL_S32K3_DEBUG_PRINTF(
+                "Crypto CB SETKEY (type=%d)\r\n", infoArg->setkey.type);
+            ret = WC_S32_CRYPTOCB_SETKEY(devIdArg, infoArg);
+            break;
+#endif
 #ifdef WC_S32_CRYPTOCB_COPY
         case WC_ALGO_TYPE_COPY:
             WOLFSSL_S32K3_DEBUG_PRINTF(
@@ -189,6 +203,12 @@ int wc_S32K3_CryptoCb_Free(wc_CryptoInfo* info)
     if (info->free.algo == WC_ALGO_TYPE_HASH &&
         info->free.type == WC_HASH_TYPE_SHA256) {
         (void)wc_s32k3_sha256_free((wc_Sha256*)info->free.obj);
+    }
+#endif
+#if defined(WOLFSSL_S32K3_AES)
+    if (info->free.algo == WC_ALGO_TYPE_CIPHER &&
+        info->free.type == WC_CIPHER_AES) {
+        (void)wc_s32k3_aes_free((Aes*)info->free.obj);
     }
 #endif
     return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);

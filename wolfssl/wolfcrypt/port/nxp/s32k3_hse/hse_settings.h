@@ -117,7 +117,7 @@
 #endif
 
 /* Algorithm selection: define WOLFSSL_S32K3 for all supported HSE algos
- * (TRNG/SEED, SHA-256), or define specific WOLFSSL_S32K3_* gates explicitly.
+ * (TRNG/SEED, SHA-256, AES), or define specific WOLFSSL_S32K3_* gates.
  * WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS is internal, not for users. */
 
 /* Start assuming all algorithms enabled */
@@ -142,6 +142,14 @@
     #endif
 #endif
 
+#ifdef WOLFSSL_S32K3_AES
+    #undef WOLFSSL_S32K3_AES
+    #define WOLFSSL_S32K3_AES
+    #ifdef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+        #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+    #endif
+#endif
+
 /* Disable S32K3 algorithms if core wolfSSL dependency is disabled */
 #if defined(WOLFSSL_S32K3_TRNG) && defined(WC_NO_RNG)
     #undef WOLFSSL_S32K3_TRNG
@@ -149,11 +157,22 @@
 #if defined(WOLFSSL_S32K3_SHA) && defined(NO_SHA256)
     #undef WOLFSSL_S32K3_SHA
 #endif
+#if defined(WOLFSSL_S32K3_AES) && defined(NO_AES)
+    #undef WOLFSSL_S32K3_AES
+#endif
 
 /* Reject SHA + WC_HSE_NO_ALLOC: streaming SHA allocates devCtx and bounces
  * port-owned outputs (hashLen, stream context) for timeout safety. */
 #if defined(WOLFSSL_S32K3_SHA) && defined(WC_HSE_NO_ALLOC)
     #error "WOLFSSL_S32K3_SHA is incompatible with WC_HSE_NO_ALLOC"
+#endif
+
+/* Reject AES + WC_HSE_NO_ALLOC under strict 32B cache alignment (MT + cache):
+ * 16B IV/AES-128 keys and GCM tags cannot DMA in place without bounce. */
+#if defined(WOLFSSL_S32K3_AES) && defined(WC_HSE_NO_ALLOC) && \
+    !defined(WC_HSE_SINGLE_THREADED) && \
+    !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT)
+    #error "WOLFSSL_S32K3_AES + WC_HSE_NO_ALLOC needs ST or no-cache"
 #endif
 
 /* Auto-enable All Algorithms (if none explicitly enabled) */
@@ -164,6 +183,12 @@
     #if !defined(WOLFSSL_S32K3_SHA) && !defined(NO_SHA256) && \
         !defined(WC_HSE_NO_ALLOC)
         #define WOLFSSL_S32K3_SHA
+    #endif
+    #if !defined(WOLFSSL_S32K3_AES) && !defined(NO_AES) && \
+        !defined(WOLFSSL_NO_AES_KEY_SET_CHECK) && \
+        !(defined(WC_HSE_NO_ALLOC) && !defined(WC_HSE_SINGLE_THREADED) && \
+          !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT))
+        #define WOLFSSL_S32K3_AES
     #endif
     #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
 #endif
@@ -177,6 +202,27 @@
     #define WOLFSSL_NO_HASH_RAW
     #ifndef WC_HSE_SHA_CHUNK_SIZE
         #define WC_HSE_SHA_CHUNK_SIZE  2048U
+    #endif
+#endif
+
+#ifdef WOLFSSL_S32K3_AES
+    #ifndef WOLF_CRYPTO_CB_SETKEY
+        #define WOLF_CRYPTO_CB_SETKEY
+    #endif
+    #ifndef WOLF_PRIVATE_KEY_ID
+        #define WOLF_PRIVATE_KEY_ID
+    #endif
+    #ifndef WC_HSE_CBC_CHUNK_SIZE
+        #define WC_HSE_CBC_CHUNK_SIZE  1792U
+    #endif
+    #ifndef WC_HSE_ECB_CHUNK_SIZE
+        #define WC_HSE_ECB_CHUNK_SIZE  1792U
+    #endif
+    #ifndef WC_HSE_AEAD_CHUNK_SIZE
+        #define WC_HSE_AEAD_CHUNK_SIZE 1792U
+    #endif
+    #ifdef WOLFSSL_NO_AES_KEY_SET_CHECK
+        #error "WOLFSSL_S32K3_AES requires AES key-set check"
     #endif
 #endif
 /* =============================================================================
@@ -231,6 +277,43 @@
 
     #ifndef WOLFSSL_USER_CURRTIME
         #define WOLFSSL_USER_CURRTIME
+    #endif
+#endif
+
+#ifdef WC_TEST_FORMAT_KEY_CATALOGS
+    #undef WC_TEST_FORMAT_KEY_CATALOGS
+    #define WC_TEST_FORMAT_KEY_CATALOGS
+
+    #if defined(FREERTOS) && !defined(WC_HSE_TEST_CATALOG_COMPACT)
+        #define WC_HSE_TEST_CATALOG_COMPACT
+    #endif
+
+    /* RAM catalog group offset when a SHE RAM group precedes AES groups. */
+    #ifdef WOLFSSL_S32K3_SHE
+        #define WC_TEST_RAM_SHE_OFFSET  1
+    #else
+        #define WC_TEST_RAM_SHE_OFFSET  0
+    #endif
+
+    #define WC_HSE_TEST_CATALOG_RAM     2 /* == HSE_KEY_CATALOG_ID_RAM */
+    /* Little-endian WC_HSE_KF_USAGE_{ENCRYPT|DECRYPT|SIGN|VERIFY} (0x000F). */
+    #define WC_HSE_TEST_FLAGS_ALL_OPS   0x0F
+    #define WC_HSE_TEST_FLAGS_HI_NONE   0x00
+
+    #ifndef WC_TEST_AES_CBC_ID
+        #define WC_TEST_AES_CBC_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
+              WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_NONE, 0 }
+    #endif
+    #ifndef WC_TEST_AES_GCM_ID
+        #define WC_TEST_AES_GCM_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 1, 0, \
+              WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_NONE, 0 }
+    #endif
+    #ifndef WC_TEST_AES_ECB_ID
+        #define WC_TEST_AES_ECB_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
+              WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_NONE, 0 }
     #endif
 #endif
 

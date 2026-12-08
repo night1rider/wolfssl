@@ -56,8 +56,8 @@ WC_HSE_API unsigned int wc_HSE_IsInitialized(void);
 #endif /* BUILDING_WOLFSSL || WC_HSE_PUBLIC */
 
 /* Generic CryptoCB dispatcher for NXP S32K3 HSE (umbrella devId; routes RNG,
- * SEED, SHA-256 HASH/COPY/FREE; REGISTER rejects child devIds with
- * BAD_FUNC_ARG). Returns 0, CRYPTOCB_UNAVAILABLE, or a wolfCrypt error. */
+ * SEED, SHA-256 HASH/COPY/FREE, and AES CBC/ECB/GCM CIPHER/SETKEY/FREE using
+ * per-object id[WC_HSE_ID_MU]). Returns 0, CRYPTOCB_UNAVAILABLE, or error. */
 WOLFSSL_API int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg,
                                 void* ctx);
 

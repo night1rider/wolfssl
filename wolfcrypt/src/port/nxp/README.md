@@ -837,8 +837,8 @@ Verified on real silicon:
 
 This port provides the MU0/MU1 transport layer (with FIFO ticket-locked
 channel and stream pools, 32-byte D-cache-safe DMA bounce buffers, optional
-DMA-window validation, and D-flash interlocks) plus hardware RNG/SEED and
-SHA-256 offload:
+DMA-window validation, and D-flash interlocks) plus hardware RNG/SEED,
+SHA-256, and AES (CBC, ECB, GCM) offload:
 
 - **`WC_ALGO_TYPE_SEED` (default):** Seeds and reseeds wolfSSL's Hash-DRBG
   (`WC_RNG`) from HSE. `WC_DEFAULT_RNG_CLASS` defaults to `PTG.3`
@@ -857,6 +857,17 @@ SHA-256 offload:
   `NO_SHA256` is set). Multi-update contexts export/import HSE stream state
   between calls so streams are never held across updates, while single-call
   finalizations take HSE's `ONE_PASS` fast path.
+- **`WC_ALGO_TYPE_CIPHER` / `WC_ALGO_TYPE_SETKEY` (AES, default):** Offloads
+  AES-128 and AES-256 CBC (`HAVE_AES_CBC`), ECB (`HAVE_AES_ECB`), and GCM
+  (`HAVE_AESGCM`) via `WOLFSSL_S32K3_AES` (enabled automatically unless
+  `NO_AES` is set, or `WC_HSE_NO_ALLOC` is combined with multi-threaded
+  D-cache management). Offload applies only to `Aes` objects created with
+  `wc_AesInit_Id()` and a 7-byte HSE key `id[]` (AES-192 runs in software for
+  imported keys and is rejected for `SKIP_IMPORT`; plain `wc_AesInit()` runs
+  in software). Keys can be imported into HSE RAM slots on `wc_AesSetKey()` or
+  bound to pre-provisioned NVM/RAM slots (`WC_HSE_CTRL_SKIP_IMPORT`). Optional
+  one-time catalog/MU provisioning helpers are provided in `hse_provision.c` /
+  `hse_provision.h`.
 - **Per-tuple runtime selection:** Registering the umbrella device also
   registers six RNG child devIds covering `{DRG3, DRG4, PTG3} x {MU0, MU1}`
   and two SHA child devIds covering `{MU0, MU1}`.
@@ -875,8 +886,12 @@ your embedded project alongside wolfCrypt core sources (compile both
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_rng.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_rng_api.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_hash.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_aes.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_keys.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_cryptocb.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_util.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_provision.c` (optional manufacturing
+  provisioning)
 
 Define `WOLFSSL_S32` and `WOLFSSL_S32K3` in `user_settings.h` and provide
 include paths for the required NXP headers (`CPU_S32K388` is detected
@@ -912,14 +927,16 @@ Defining `WOLFSSL_S32` and `WOLFSSL_S32K3` automatically sets:
 `USE_WOLF_STRCASECMP`, `SINGLE_STREAM_HSE`, and `WC_USE_DEVID 9`
 (`WOLFSSL_S32_DEVID`, unless `WC_NO_DEFAULT_DEVID` is defined). When no
 individual `WOLFSSL_S32K3_*` algorithm gate is defined explicitly, it also
-auto-enables `WOLFSSL_S32K3_TRNG` (unless `WC_NO_RNG` is defined) and
-`WOLFSSL_S32K3_SHA` (unless `NO_SHA256` or `WC_HSE_NO_ALLOC` is defined).
-Whenever `WOLFSSL_S32K3_SHA` is active, `WOLF_CRYPTO_CB_COPY` and
-`WOLFSSL_NO_HASH_RAW` are also forced. Defining any individual algorithm gate
-(for example `WOLFSSL_S32K3_SHA` alone or `WOLFSSL_S32K3_TRNG` alone) clears
+auto-enables `WOLFSSL_S32K3_TRNG` (unless `WC_NO_RNG` is defined),
+`WOLFSSL_S32K3_SHA` (unless `NO_SHA256` or `WC_HSE_NO_ALLOC` is defined), and
+`WOLFSSL_S32K3_AES` (unless `NO_AES` is defined, or `WC_HSE_NO_ALLOC` is set
+with multi-threaded D-cache management). Whenever `WOLFSSL_S32K3_SHA` is
+active, `WOLF_CRYPTO_CB_COPY` and `WOLFSSL_NO_HASH_RAW` are also forced.
+Whenever `WOLFSSL_S32K3_AES` is active, `WOLF_CRYPTO_CB_SETKEY` and
+`WOLF_PRIVATE_KEY_ID` are forced (and `WOLFSSL_NO_AES_KEY_SET_CHECK` is
+rejected at compile time). Defining any individual algorithm gate clears
 `WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS` so only the explicitly named gate(s) are
-enabled; define both `WOLFSSL_S32K3_TRNG` and `WOLFSSL_S32K3_SHA` to select
-both explicitly. In addition, defining
+enabled. In addition, defining
 `WOLFSSL_S32K3_PRINTF` maps `XPRINTF` to `wc_s32k3_printf` whenever `XPRINTF`
 is not already defined by the application.
 
@@ -1035,10 +1052,133 @@ if (ret == 0) {
   timeout safety. `WOLFSSL_S32K3_SHA` is not auto-enabled when `WC_HSE_NO_ALLOC`
   is defined, and forcing both triggers a compile-time `#error`.
 
+#### AES offload usage and provisioning
+
+With `WOLFSSL_S32K3_AES` enabled (auto-enabled by default; existing projects
+must compile `hse_aes.c` and `hse_keys.c` or define `NO_AES` or an explicit
+`WOLFSSL_S32K3_*` gate), HSE offload applies only to `Aes` objects
+initialized with `wc_AesInit_Id()` / `wc_AesNew_Id()` on `WOLFSSL_S32_DEVID`
+with a 7-byte (`WC_HSE_ID_MIN_LEN`) key descriptor and successfully keyed via
+`wc_AesSetKey()` or `wc_S32K3_AesSetKey_HSE*()` after device registration.
+Plain `wc_AesInit()` (`idLen == 0`) runs in software; any non-zero
+`idLen != WC_HSE_ID_MIN_LEN` fails closed with `BAD_FUNC_ARG`. Direct port
+helpers (`wc_HSE_IdSetFlags()`, `wc_S32K3_AesSetKey_HSE*()`,
+`wc_HSE_EraseKey*()`, and `hse_provision.h` APIs) require defining
+`WC_HSE_PUBLIC` / `WOLFSSL_S32K3_HSE_PUBLIC` (hidden by default):
+
+```c
+/* IMPORT example (requires WC_HSE_PUBLIC for wc_HSE_IdSetFlags): */
+byte id[WC_HSE_ID_MIN_LEN] = {
+    WC_HSE_KEY_CATALOG_ID_RAM, 0, 0, 0, 0, 0, WC_HSE_CTRL_IMPORT
+};
+wc_HSE_IdSetFlags(id, WC_HSE_KF_USAGE_ENCRYPT | WC_HSE_KF_USAGE_DECRYPT);
+wc_AesInit_Id(&aes, id, sizeof(id), NULL, WOLFSSL_S32_DEVID);
+wc_AesSetKey(&aes, key, 16, iv, AES_ENCRYPTION);
+wc_AesCbcEncrypt(&aes, ct, pt, sz);
+wc_AesFree(&aes);
+
+/* SKIP_IMPORT example (pre-provisioned NVM/RAM slot; fails closed if unreg): */
+id[WC_HSE_ID_CATALOG] = WC_HSE_KEY_CATALOG_ID_NVM;
+id[WC_HSE_ID_CTRL]    = WC_HSE_CTRL_SKIP_IMPORT;
+wc_AesInit_Id(&aes, id, sizeof(id), NULL, WOLFSSL_S32_DEVID);
+wc_AesSetKey(&aes, NULL, 16, iv, AES_ENCRYPTION); /* CBC, ECB, or 1-shot GCM */
+```
+
+- **7-byte `id[]` layout:** `[0]` `WC_HSE_ID_CATALOG` (`ROM`/`NVM`/`RAM`),
+  `[1]` `WC_HSE_ID_GROUP`, `[2]` `WC_HSE_ID_SLOT`, `[3]` `WC_HSE_ID_MU`
+  (`0..WC_HSE_NUM_MU_INSTANCES-1`; AES uses the umbrella devId and selects MU
+  per object), `[4..5]` little-endian 16-bit `WC_HSE_KF_*` usage flags (set
+  via `wc_HSE_IdSetFlags()`), and `[6]` `WC_HSE_ID_CTRL`:
+  - `WC_HSE_CTRL_IMPORT` (`0x00`): requires the RAM catalog (`BAD_FUNC_ARG` on
+    NVM/ROM for all key sizes to prevent accidental persistent key erasure).
+    `wc_AesSetKey()` erases and imports the AES-128/256 key into the HSE RAM
+    slot, sets `WC_HSE_CTRL_SW_KEY`, and returns `CRYPTOCB_UNAVAILABLE` so
+    wolfCrypt also builds a software schedule for non-offloaded modes (CTR,
+    CCM, CFB, OFB, AES-192, `WOLFSSL_AESGCM_STREAM`, GCM AAD
+    `> WC_HSE_AEAD_CHUNK_SIZE`, or non-standard GCM tag lengths under
+    `WC_AES_GCM_ALLOW_NONSTANDARD_TAG_LENGTH`). Re-keying an `IMPORT` object to
+    AES-192 performs a best-effort erase of its prior RAM slot. Direct
+    `wc_S32K3_AesSetKey_HSE[_ex]()` wipes all prior software key state
+    (`key`, `devKey`, `tmp`, `left`, `gcm`, streaming-GCM state, `tagLen`, and
+    `WC_HSE_CTRL_SW_KEY`) before touching HSE, leaving the object HSE-only
+    (like `SKIP_IMPORT`: CTR/CCM/CFB/OFB/streaming GCM return `MISSING_KEY`,
+    GCM AAD `> WC_HSE_AEAD_CHUNK_SIZE` returns `BAD_LENGTH_E`, non-standard tag
+    lengths return `BAD_FUNC_ARG`; use `wc_AesSetKey()` when software fallback
+    is needed). Passing AES-192 to `wc_S32K3_AesSetKey_HSE[_ex]()` on an
+    `IMPORT` object erases any prior RAM slot, frees `devCtx`, sets
+    `keylen = 0`, and returns `CRYPTOCB_UNAVAILABLE` (leaving the object
+    unkeyed). Use distinct RAM slots per live
+    `IMPORT` object (sharing a slot overwrites it on import); `wc_AesFree()` /
+    `wc_s32k3_aes_free()` performs a best-effort erase of the HSE RAM slot
+    (skipped if HSE is uninitialized, channel acquisition fails, or
+    `wc_HSE_EraseKey_ex()` errors; call `wc_HSE_EraseKey_ex()` explicitly when
+    guaranteed scrubbing is required) and releases `devCtx`.
+  - `WC_HSE_CTRL_SKIP_IMPORT` (`0x01`): binds a pre-provisioned HSE slot without
+    importing or building a software schedule (caller `key` bytes are ignored;
+    slot bit length is validated via `wc_HSE_GetKeyBitLen_ex` and must be 128
+    or 256). Always verify `wc_S32K3_CryptoCb_RegisterDevice()` succeeded and
+    prefer `wc_AesSetKey(&aes, NULL, keyLen, iv, AES_ENCRYPTION)` or direct
+    `wc_S32K3_AesSetKey_HSE(&aes, NULL, keyLen, iv)` (both work for CBC, ECB,
+    and one-shot GCM and fail closed if `WOLFSSL_S32_DEVID` is unregistered;
+    `wc_AesGcmSetKey()` requires a non-NULL dummy pointer, which would silently
+    install in software if the device were unregistered).
+    `aes->rounds` remains `0` so `keyInstalled` and `gcmKeySet` stay `0` and
+    software-only modes (CTR, CCM, CFB/CFB1/CFB8, OFB, `WOLFSSL_AESGCM_STREAM`)
+    fail closed (`MISSING_KEY` / `BAD_LENGTH_E`). `wc_AesFree()` leaves the
+    pre-provisioned HSE slot intact. `WOLFSSL_NO_AES_KEY_SET_CHECK` disables
+    `WOLFSSL_S32K3_AES` auto-enable and triggers `#error` if
+    `WOLFSSL_S32K3_AES` is forced.
+- **Modes, ECB-backed APIs, chunking, tags, and `WC_HSE_NO_ALLOC`:** Offloaded
+  CBC and ECB enforce block-multiple lengths (`BAD_LENGTH_E` otherwise) and
+  chunk payloads at `WC_HSE_CBC_CHUNK_SIZE` / `WC_HSE_ECB_CHUNK_SIZE` (default
+  `1792U`); multi-chunk CBC wipes completed `out[0..offset)` and restores
+  `aes->reg` on non-timeout failure (in-place `in == out` callers must
+  re-supply input before retrying; on timeout `aes->reg` is not rewritten while
+  HSE may still read it). Raw `wc_HSE_AES_ECB*` HAL entry points are compiled
+  only when
+  `HAVE_AES_ECB` or `WOLFSSL_AES_DIRECT` is enabled. KeyWrap/KeyUnWrap (when
+  `HAVE_AES_ECB` is set) and `wc_AesEncryptDirect()`/`wc_AesDecryptDirect()`
+  (under `WC_AES_DIRECT_CRYPTO_CB`) also route through HSE ECB on HSE-bound
+  objects, including `SKIP_IMPORT` keys, at one HSE request per 16-byte block.
+  Direct HAL `wc_HSE_ImportAesKey*()` pre-erases RAM slots only (NVM slots are
+  not pre-erased).
+  One-shot GCM acquires an HSE stream slot and an MU channel, chunks payloads
+  at `WC_HSE_AEAD_CHUNK_SIZE`, bounds bounce AAD to `WC_HSE_AEAD_CHUNK_SIZE`,
+  enforces `WOLFSSL_MIN_AUTH_TAG_SZ` (default `12`) across both CryptoCB and
+  direct HAL entry points, and zeroizes `out` on any non-timeout decrypt error
+  (including zero-copy `_native` HAL paths; on a multi-chunk decrypt timeout,
+  already-completed prefix chunks `out[0..offset)` are zeroized while the
+  in-flight chunk stays untouched/HSE-owned until channel reclaim).
+  `WOLFSSL_S32K3_AES` with `WC_HSE_NO_ALLOC` requires either
+  `WC_HSE_SINGLE_THREADED` or `WC_HSE_DISABLE_CACHE_MANAGEMENT` (strict 32B
+  alignment in MT + D-cache builds cannot DMA 16B IVs, AES-128 keys, or GCM
+  tags in place and is rejected at compile time). Note that `WC_HSE_NO_ALLOC`
+  compiles out payload bounce (`_alloc`) paths, while `WOLFSSL_S32K3_AES` still
+  allocates the per-object `devCtx` and small port-owned `hseKeyInfo_t` bounce
+  buffers (unlike `WOLFSSL_S32K3_SHA`, which is rejected under `WC_HSE_NO_ALLOC`
+  because streaming SHA also bounces 372-byte stream contexts). Through the
+  wolfCrypt API under zero-copy / `WC_HSE_NO_ALLOC`, the `Aes` object
+  (`aes->reg` holds the CBC IV), the `IMPORT` key buffer, and the GCM
+  `iv`/`AAD`/`tag`/`in`/`out` buffers must all lie inside
+  `[WC_HSE_DMA_REACHABLE_BASE, END)` (otherwise CBC/GCM return `WC_HW_E` under
+  `WC_HSE_NO_ALLOC`, or fall back to bounce buffers under plain zero-copy).
+- **Provisioning (`hse_provision.h`):** `wc_HSE_FormatKeyCatalogs*()` formats
+  persistent NVM and RAM key catalogs (reformatting existing keys; tables must
+  be zero-terminated, HSE-reachable, and valid until completion/reclaim;
+  D-cache is cleaned automatically). Define `WC_TEST_FORMAT_KEY_CATALOGS` only
+  for test/demo builds to enable `wc_HSE_TestNvmCatalog`,
+  `wc_HSE_TestRamCatalog` (compact layout selectable via
+  `WC_HSE_TEST_CATALOG_COMPACT`, defaulted under `FREERTOS`),
+  `wc_HSE_FormatTestKeyCatalogs()`, and distinct `WC_TEST_AES_CBC_ID` (slot 0),
+  `WC_TEST_AES_GCM_ID` (slot 1), and `WC_TEST_AES_ECB_ID` (slot 2) presets. Call
+  `wc_HSE_MuInit(1)` (or `wc_HSE_MuInit_heap(1, heap)`) once on MU0 to
+  persistently activate MU1 in NVM.
+
 #### CryptoCB devId map
 
 - `WOLFSSL_S32_DEVID` (default: `9`): Umbrella HSE callback (dispatches RNG/SEED
-  to `WC_DEFAULT_RNG_DEVID` and SHA-256 to `WC_DEFAULT_SHA_DEVID`)
+  to `WC_DEFAULT_RNG_DEVID`, SHA-256 to `WC_DEFAULT_SHA_DEVID`, and AES
+  CBC/ECB/GCM/SetKey using per-object `id[3]` MU)
 - `WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0` (default: `11`): HSE DRG.3 on MU0
 - `WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1` (default: `12`): HSE DRG.3 on MU1
 - `WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0` (default: `13`): HSE DRG.4 on MU0
@@ -1075,10 +1215,21 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
   chunk (`>= 64`; rounded down to a multiple of 64)
 - `WOLFSSL_S32K3_TRNG` (default: auto): Enable HSE TRNG/SEED offload
   (auto-enabled unless `WC_NO_RNG` or another explicit `WOLFSSL_S32K3_*` gate is
-  defined; defining alone disables SHA offload)
+  defined; defining alone disables SHA and AES offload)
 - `WOLFSSL_S32K3_SHA` (default: auto): Enable HSE SHA-256 offload (auto-enabled
   unless `NO_SHA256`, `WC_HSE_NO_ALLOC`, or another explicit `WOLFSSL_S32K3_*`
-  gate is defined; defining alone disables TRNG/SEED offload)
+  gate is defined; defining alone disables TRNG and AES offload)
+- `WOLFSSL_S32K3_AES` (default: auto): Enable HSE AES-128/256 CBC/ECB/GCM
+  offload (auto-enabled unless `NO_AES`, `WOLFSSL_NO_AES_KEY_SET_CHECK`,
+  MT+cache `WC_HSE_NO_ALLOC`, or another explicit `WOLFSSL_S32K3_*` gate is
+  defined; defining alone disables TRNG and SHA offload)
+- `WC_HSE_CBC_CHUNK_SIZE` / `_ECB_` / `_AEAD_` (default: `1792U`): Max bytes per
+  HSE AES chunk (`>= 16`, multiple of 16; also bounds CryptoCB GCM bounce AAD)
+- `WC_TEST_FORMAT_KEY_CATALOGS` (default: off): Enable `wc_HSE_TestNvmCatalog` /
+  `wc_HSE_TestRamCatalog`, `wc_HSE_FormatTestKeyCatalogs()`, and
+  `WC_TEST_AES_CBC_ID` / `_GCM_ID` / `_ECB_ID` test presets
+  (`WC_HSE_TEST_CATALOG_COMPACT` selects compact layout, defaulted under
+  `FREERTOS`)
 - `WOLFSSL_S32K3_RNG_DIRECT` (default: off): Route `WC_ALGO_TYPE_RNG` directly
   to HSE
 - `WOLFSSL_S32K3_AUTO_REGISTER` (default: off): Register HSE during
@@ -1122,14 +1273,16 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
 - `WC_HSE_ADMIN_CHANNEL` (default: off): Allow MU channel 0 (admin) in
   shared-memory mode
 - `WC_HSE_DMA_REACHABLE_BASE` / `_END` (default: unset): Enable
-  `wc_HSE_CanDma()` and RNG `_native[_ex]` reachability/32B-alignment checks
+  `wc_HSE_CanDma()` and `_native[_ex]` reachability/32B-alignment checks
   (RNG/SEED still DMA into port-owned quarantined bounce buffers for timeout
   safety)
 - `WC_HSE_NO_ALLOC` (default: off): Compile out heap output bounce path (all RNG
   HAL and CryptoCB RNG/SEED APIs use static 64-byte per-(MU, channel)
-  `WC_HSE_NC_ATTR` bounce slots; incompatible with `WOLFSSL_S32K3_SHA`); pair
-  with `WC_HSE_ENABLE_SHARED_MEM` for fully heap-free RNG/SEED operation, since
-  descriptors otherwise use `XMALLOC`
+  `WC_HSE_NC_ATTR` bounce slots; incompatible with `WOLFSSL_S32K3_SHA`, and
+  with `WOLFSSL_S32K3_AES` unless `WC_HSE_DISABLE_CACHE_MANAGEMENT` and
+  `WC_HSE_ZERO_COPY_ENABLED` are set; AES still allocates `devCtx` and small
+  `hseKeyInfo_t` bounce buffers); pair with `WC_HSE_ENABLE_SHARED_MEM` for
+  fully heap-free RNG/SEED operation
 - `WC_HSE_NO_DFLASH_WAIT` (default: off): Skip Flash `MCRS.DONE` wait before
   NVM-touching HSE services
 - `WC_HSE_FLASH_MCRS_ADDR` / `_DONE` (default: `IP_FLASH->MCRS` /
@@ -1181,10 +1334,13 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
 
 > Note: `hse_port.h` also carries reserved compatibility macros
 > (`WOLFSSL_S32K3_SHE`, `WC_HSE_NVM_SHE_GROUPS`, `WC_HSE_RAM_SHE_GROUPS`, and
-> `WC_HSE_RAM_AES_128_KEY_*`) for optional SHE/key-catalog backends; they have
-> no effect unless explicitly enabled. Out-of-tree extensions can plug in
-> settings and transport hooks via `wc_s32k3_hse_ext.h` (or
-> `WC_S32K3_HSE_EXT_HEADER`).
+> `WC_HSE_RAM_AES_128_KEY_*`) for optional SHE/key-catalog backends.
+> `WC_HSE_RAM_AES_128_KEY_GROUP` tracks `WC_HSE_TEST_CATALOG_COMPACT`
+> (defaulted on when both `FREERTOS` and `WC_TEST_FORMAT_KEY_CATALOGS` are set)
+> and `WOLFSSL_S32K3_SHE`; ensure the selectors match the RAM catalog passed to
+> `wc_HSE_FormatKeyCatalogs*()`. Out-of-tree extensions can plug in settings
+> and extra catalog entries via `wc_s32k3_hse_ext.h` (or
+> `WC_S32K3_HSE_EXT_HEADER`) and `WC_HSE_RAM_CATALOG_EXTRA_ENTRIES`.
 
 #### Debugging switches
 
@@ -1215,7 +1371,8 @@ channel-saturation test counters under `WC_HSE_PUBLIC`.
   HSE-reachable non-cacheable RAM (for projects using NXP RTD linker scripts,
   you can define `#define WC_HSE_NC_SECTION ".mcal_bss_no_cacheable"` instead
   of adding a new `*(.non_cacheable_bss)` rule).
-- **MU1 activation and D-flash interlock:** MU1 must be enabled in HSE before
+- **MU1 activation and D-flash interlock:** MU1 must be enabled in HSE (e.g.
+  via `wc_HSE_MuInit(1)` on MU0) before
   submitting requests to it (otherwise set `WC_HSE_NUM_MU_INSTANCES 1`). Before
   sending NVM-touching HSE services (unless `WC_HSE_NO_DFLASH_WAIT` is defined),
   the port polls `FLASH->MCRS.DONE` to avoid colliding with an already-running

@@ -1353,4 +1353,148 @@ uint32_t wc_HSE_ImportStreamContext(uint8_t streamId,
 }
 #endif /* WOLFSSL_S32K3_SHA */
 
+#if defined(WOLFSSL_S32K3_AES)
+/* =============================================================================
+ *  Key Management Helpers
+ * ===========================================================================*/
+
+void wc_HSE_SetupImportKeyReq(volatile wc_hseSrvDescriptor_t *srvDesc,
+                              uint32_t targetKeyHandle,
+                              volatile void *pKeyInfo)
+{
+    srvDesc->hseSrv.importKeyReq.targetKeyHandle = targetKeyHandle;
+    srvDesc->hseSrv.importKeyReq.pKeyInfo = (uint32_t)(uintptr_t)pKeyInfo;
+    srvDesc->hseSrv.importKeyReq.cipher.cipherKeyHandle =
+        WC_HSE_INVALID_KEY_HANDLE;
+    srvDesc->hseSrv.importKeyReq.keyContainer.authKeyHandle =
+        WC_HSE_INVALID_KEY_HANDLE;
+}
+
+uint32_t wc_HSE_EraseKey_ex(uint8_t muInstance, int8_t requestedCh,
+                            uint32_t keyHandle, void* heap)
+{
+    volatile wc_hseSrvDescriptor_t *srvDesc;
+    uint32_t response;
+    int      sendRet;
+
+    srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_ERASE_KEY, muInstance,
+                                          requestedCh, heap);
+    if (srvDesc == NULL) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    srvDesc->hseSrv.eraseKeyReq.keyHandle       = keyHandle;
+    srvDesc->hseSrv.eraseKeyReq.eraseKeyOptions = 0;
+
+    sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
+                                        (wc_hseSrvDescriptor_t*)srvDesc,
+                                        &response);
+    if (sendRet != 0 && response == WC_HSE_SRV_RSP_TIMEOUT) {
+        wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc,
+                                 NULL, 0U, heap);
+        return response;
+    }
+
+    wc_HSE_Cleanup_ex(srvDesc, heap);
+    return response;
+}
+
+uint32_t wc_HSE_EraseKey(uint32_t keyHandle)
+{
+    int8_t   channel;
+    int      acqRet;
+    uint32_t ret;
+
+    if (wc_HSE_Init() == 0U) {
+        return WC_HSE_SRV_RSP_GENERAL_ERROR;
+    }
+    acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
+                                  &channel);
+    if (acqRet != 0) {
+        return (uint32_t)acqRet;
+    }
+    ret = wc_HSE_EraseKey_ex(WC_HSE_MU_DEFAULT, channel, keyHandle, NULL);
+    wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
+    return ret;
+}
+
+uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance, int8_t requestedCh,
+                                uint32_t keyHandle, uint16_t* pKeyBitLen,
+                                void* heap)
+{
+    volatile wc_hseSrvDescriptor_t *srvDesc;
+    uint8_t *hseBuf;
+    wc_hseKeyInfo_t *keyInfoBuf;
+    uint32_t response;
+    int      sendRet;
+    uint32_t segSizes[1];
+    const uint8_t *segSrcs[1];
+    uint8_t *segPtrs[1];
+
+    if (pKeyBitLen == NULL) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    segSizes[0] = (uint32_t)sizeof(wc_hseKeyInfo_t);
+    segSrcs[0]  = NULL;
+    response = wc_HSE_BufferSetup_ex(1, segSizes, segSrcs, &hseBuf,
+                                     segPtrs, heap);
+    if (response != WC_HSE_SRV_RSP_OK) {
+        return response;
+    }
+    keyInfoBuf = (wc_hseKeyInfo_t*)segPtrs[0];
+
+    srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_KEY_INFO,
+                                          muInstance, requestedCh, heap);
+    if (srvDesc == NULL) {
+        wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
+    srvDesc->hseSrv.getKeyInfoReq.keyHandle = keyHandle;
+    srvDesc->hseSrv.getKeyInfoReq.pKeyInfo  = (uint32_t)(uintptr_t)keyInfoBuf;
+
+    sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
+                                        (wc_hseSrvDescriptor_t*)srvDesc,
+                                        &response);
+    if (sendRet != 0) {
+        if (response == WC_HSE_SRV_RSP_TIMEOUT) {
+            wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc, hseBuf,
+                                     segSizes[0], heap);
+        }
+        else {
+            wc_HSE_Cleanup_ex(srvDesc, heap);
+            wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
+        }
+        return response;
+    }
+
+    WC_HSE_CACHE_INVALIDATE(hseBuf, segSizes[0]);
+    *pKeyBitLen = keyInfoBuf->keyBitLen;
+    wc_HSE_Cleanup_ex(srvDesc, heap);
+    wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
+    return response;
+}
+
+uint32_t wc_HSE_GetKeyBitLen(uint32_t keyHandle, uint16_t* pKeyBitLen)
+{
+    int8_t   channel;
+    int      acqRet;
+    uint32_t ret;
+
+    if (wc_HSE_Init() == 0U) {
+        return WC_HSE_SRV_RSP_GENERAL_ERROR;
+    }
+    acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
+                                  &channel);
+    if (acqRet != 0) {
+        return (uint32_t)acqRet;
+    }
+    ret = wc_HSE_GetKeyBitLen_ex(WC_HSE_MU_DEFAULT, channel, keyHandle,
+                                 pKeyBitLen, NULL);
+    wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
+    return ret;
+}
+#endif /* WOLFSSL_S32K3_AES */
+
 #endif /* WOLFSSL_S32 && WOLFSSL_S32K3 */

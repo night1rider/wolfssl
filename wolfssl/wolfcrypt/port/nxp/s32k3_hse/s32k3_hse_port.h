@@ -222,7 +222,49 @@ enum WcHashAllocHse {
     WC_HSE_API int wc_S32K3_CryptoCb_Free(wc_CryptoInfo* info);
     #define WC_S32_CRYPTOCB_FREE wc_S32K3_CryptoCb_Free
 #endif
+
+#if defined(WOLF_CRYPTO_CB_SETKEY) && defined(WOLFSSL_S32K3_AES)
+    /* SetKey callback: RAM IMPORT sets SW_KEY & returns CRYPTOCB_UNAVAILABLE;
+     * SKIP_IMPORT ignores key bytes & returns 0. Errors: BAD_FUNC_ARG,
+     * MEMORY_E, acquire error, WC_HW_E, or WC_TIMEOUT_E. */
+    WC_HSE_API int wc_S32K3_CryptoCb_SetKey(int devId, wc_CryptoInfo* info);
+    #define WC_S32_CRYPTOCB_SETKEY wc_S32K3_CryptoCb_SetKey
+#endif
 #endif /* BUILDING_WOLFSSL || WC_HSE_PUBLIC */
+
+/* AES (CBC / ECB / GCM) CryptoCB and SetKey entry points. */
+#if defined(WOLFSSL_S32K3_AES)
+    #ifdef __cplusplus
+        }  /* extern "C" */
+    #endif
+    #include <wolfssl/wolfcrypt/aes.h>
+    #ifdef __cplusplus
+        extern "C" {
+    #endif
+    #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
+        /* AES cipher callback (CBC/ECB/GCM; requires bound devCtx; clears
+         * keyInstalled on SKIP_IMPORT). Returns 0, CRYPTOCB_UNAVAILABLE,
+         * BAD_FUNC_ARG, BAD_LENGTH_E, WC_HW_E (incl. OOM), TIMEOUT, AUTH_E. */
+        WC_HSE_API int wc_S32K3_CryptoCb_Aes(wc_CryptoInfo* info);
+        #define WC_S32_CRYPTOCB_AES wc_S32K3_CryptoCb_Aes
+
+        /* Direct HSE SetKey (HSE-only: wipes SW state; non-offloaded modes fail
+         * closed). Returns 0, CRYPTOCB_UNAVAILABLE (AES-192 IMPORT, unkeyed),
+         * BAD_FUNC_ARG, MEMORY_E (devCtx), acq err, WC_HW_E, or TIMEOUT. */
+        WC_HSE_API int wc_S32K3_AesSetKey_HSE(Aes* aes, const byte* key,
+                                              word32 keylen, const byte* iv);
+        /* Caller-owned channel variant (channel acquired on aes->id[MU], MU
+         * in range). Same return codes & timeout/heap contract as wrapper. */
+        WC_HSE_API int wc_S32K3_AesSetKey_HSE_ex(Aes* aes, const byte* key,
+                                                 word32 keylen, const byte* iv,
+                                                 int8_t channel);
+        /* Best-effort erase of HSE RAM slot for IMPORT (SKIP_IMPORT untouched)
+         * & free devCtx. Returns BAD_FUNC_ARG if aes is NULL, otherwise 0. */
+        WC_HSE_API int wc_s32k3_aes_free(Aes* aes);
+    #endif
+#else
+    #undef WC_S32_CRYPTOCB_AES
+#endif
 
 #ifdef __cplusplus
 }

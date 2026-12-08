@@ -168,6 +168,7 @@ nobase_include_HEADERS+= wolfssl/wolfcrypt/port/nuvoton/nuvoton_key.h
 nobase_include_HEADERS+= wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_settings.h
 nobase_include_HEADERS+= wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_cryptocb.h
 nobase_include_HEADERS+= wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_port.h
+nobase_include_HEADERS+= wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_provision.h
 nobase_include_HEADERS+= wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_port.h
 
 

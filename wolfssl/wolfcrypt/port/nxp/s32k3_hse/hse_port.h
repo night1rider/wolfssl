@@ -552,6 +552,32 @@ typedef enum {
 #define WC_HSE_HASH_ACCESS_UPDATE          WC_HSE_ACCESS_MODE_UPDATE
 #define WC_HSE_HASH_ACCESS_FINISH          WC_HSE_ACCESS_MODE_FINISH
 
+#define WC_HSE_CIPHER_ACCESS_ONE_PASS      WC_HSE_ACCESS_MODE_ONE_PASS
+
+#define WC_HSE_AUTH_CIPHER_MODE_GCM        HSE_AUTH_CIPHER_MODE_GCM
+#define WC_HSE_KEY_TYPE_AES                HSE_KEY_TYPE_AES
+#define WC_HSE_CIPHER_DIR_ENCRYPT          HSE_CIPHER_DIR_ENCRYPT
+#define WC_HSE_CIPHER_DIR_DECRYPT          HSE_CIPHER_DIR_DECRYPT
+#define WC_HSE_CIPHER_ALGO_AES             HSE_CIPHER_ALGO_AES
+#define WC_HSE_CIPHER_BLOCK_MODE_CBC       HSE_CIPHER_BLOCK_MODE_CBC
+#define WC_HSE_CIPHER_BLOCK_MODE_ECB       HSE_CIPHER_BLOCK_MODE_ECB
+
+/* Key-catalog configuration wrappers (used by hse_provision.c). */
+#define WC_HSE_ALL_MU_MASK                 HSE_ALL_MU_MASK
+#define WC_HSE_KEY_OWNER_ANY               HSE_KEY_OWNER_ANY
+#define WC_HSE_KEY_OWNER_CUST              HSE_KEY_OWNER_CUST
+#define WC_HSE_KEY_TYPE_SHE                HSE_KEY_TYPE_SHE
+#define WC_HSE_KEY_TYPE_RSA_PAIR           HSE_KEY_TYPE_RSA_PAIR
+#define WC_HSE_KEY_TYPE_RSA_PUB            HSE_KEY_TYPE_RSA_PUB
+#define WC_HSE_KEY_TYPE_ECC_PAIR           HSE_KEY_TYPE_ECC_PAIR
+#define WC_HSE_KEY_TYPE_ECC_PUB            HSE_KEY_TYPE_ECC_PUB
+#define WC_HSE_KEY_TYPE_SHARED_SECRET      HSE_KEY_TYPE_SHARED_SECRET
+#define WC_HSE_KEY128_BITS                 HSE_KEY128_BITS
+#define WC_HSE_KEY256_BITS                 HSE_KEY256_BITS
+#define WC_HSE_KEY521_BITS                 HSE_KEY521_BITS
+#define WC_HSE_KEY2048_BITS                HSE_KEY2048_BITS
+#define WC_HSE_KEY4096_BITS                HSE_KEY4096_BITS
+
 #ifdef HSE_SPT_STREAM_CTX_IMPORT_EXPORT
     #define WC_MAX_STREAMING_CONTEXT_SIZE      MAX_STREAMING_CONTEXT_SIZE
     #define WC_HSE_IMPORT_STREAMING_CONTEXT    HSE_IMPORT_STREAMING_CONTEXT
@@ -607,13 +633,28 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
     #define WC_HSE_RAM_SHE_GROUPS   0
 #endif
 
-/* Default RAM AES-128 key group (override via WC_HSE_RAM_AES_128_KEY_GROUP
- * when using a custom RAM key catalog layout). */
+/* Default RAM/NVM key catalog slot assignments (overridable). */
+#ifndef WC_HSE_RAM_AES_256_KEY_CATALOG
+    #define WC_HSE_RAM_AES_256_KEY_CATALOG      HSE_KEY_CATALOG_ID_RAM
+#endif
+#ifndef WC_HSE_RAM_AES_256_KEY_GROUP
+    #define WC_HSE_RAM_AES_256_KEY_GROUP        (0 + WC_HSE_RAM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_RAM_AES_256_KEY_SLOT
+    #define WC_HSE_RAM_AES_256_KEY_SLOT         0
+#endif
+
+/* Default RAM AES-128 key group (follows TEST_CATALOG_COMPACT; override via
+ * WC_HSE_RAM_AES_128_KEY_GROUP when adding extra RAM catalog groups). */
 #ifndef WC_HSE_RAM_AES_128_KEY_CATALOG
     #define WC_HSE_RAM_AES_128_KEY_CATALOG      HSE_KEY_CATALOG_ID_RAM
 #endif
 #ifndef WC_HSE_RAM_AES_128_KEY_GROUP
-    #define WC_HSE_RAM_AES_128_KEY_GROUP        (9 + WC_HSE_RAM_SHE_GROUPS)
+    #ifdef WC_HSE_TEST_CATALOG_COMPACT
+        #define WC_HSE_RAM_AES_128_KEY_GROUP    (2 + WC_HSE_RAM_SHE_GROUPS)
+    #else
+        #define WC_HSE_RAM_AES_128_KEY_GROUP    (9 + WC_HSE_RAM_SHE_GROUPS)
+    #endif
 #endif
 #ifndef WC_HSE_RAM_AES_128_KEY_SLOT
     #define WC_HSE_RAM_AES_128_KEY_SLOT         0
@@ -642,6 +683,13 @@ typedef hseMUConfig_t                    wc_hseMUConfig_t;
 typedef hseAccessMode_t                  wc_hseAccessMode_t;
 typedef hseSGTOption_t                   wc_hseSGTOption_t;
 typedef hseStreamId_t                    wc_hseStreamId_t;
+typedef hseSymCipherSrv_t                wc_hseSymCipherSrv_t;
+#ifdef HSE_SPT_AEAD
+typedef hseAeadSrv_t                     wc_hseAeadSrv_t;
+#elif defined(WOLFSSL_S32K3_AES)
+    #error "WOLFSSL_S32K3_AES requires HSE_SPT_AEAD"
+#endif
+typedef hseImportKeySrv_t                wc_hseImportKeySrv_t;
 
 /* =============================================================================
  *  CORE HSE & MU FUNCTIONS
@@ -1143,6 +1191,442 @@ WC_HSE_API uint32_t wc_HSE_ImportStreamContext_native_ex(
     const uint8_t *pStreamContext, void* heap);
 #endif
 #endif /* WOLFSSL_S32K3_SHA && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
+
+/* =============================================================================
+ *  Key Management & SYMMETRIC (AES-CBC / ECB / GCM / AEAD) HAL
+ * ===========================================================================*/
+#if defined(WOLFSSL_S32K3_AES) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
+/* Erase a key slot or query its bit length. _ex takes a caller-owned
+ * (muInstance, requestedCh) and heap hint; default wrappers acquire on MU0
+ * and return WC_HSE_SRV_RSP_* or (uint32_t)acqRet on channel acquire error. */
+WC_HSE_API uint32_t wc_HSE_EraseKey_ex(uint8_t muInstance, int8_t requestedCh,
+                                       uint32_t keyHandle, void* heap);
+WC_HSE_API uint32_t wc_HSE_EraseKey(uint32_t keyHandle);
+WC_HSE_API uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance,
+                                           int8_t requestedCh,
+                                           uint32_t keyHandle,
+                                           uint16_t* pKeyBitLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_GetKeyBitLen(uint32_t keyHandle,
+                                        uint16_t* pKeyBitLen);
+
+/* Import a 16/24/32B AES key (pre-erases RAM slots only; non-timeout pre-erase
+ * errors ignored). Returns OK, INVALID_PARAM, TIMEOUT, or HSE service response
+ * (wrapper: GENERAL_ERROR/(uint32_t)acqRet); timed-out buffers stay HSE-owned*/
+WC_HSE_API uint32_t wc_HSE_ImportAesKey_ex(wc_HSE_Context_t* hseCtx,
+                                           uint8_t muInstance,
+                                           int8_t requestedCh,
+                                           const uint8_t *pKey,
+                                           uint32_t keyLen, uint16_t keyFlags,
+                                           void* heap);
+WC_HSE_API uint32_t wc_HSE_ImportAesKey(wc_HSE_Context_t* hseCtx,
+                                        const uint8_t *pKey, uint32_t keyLen,
+                                        uint16_t keyFlags);
+#ifndef WC_HSE_NO_ALLOC
+WC_HSE_API uint32_t wc_HSE_ImportAesKey_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                                 uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 const uint8_t *pKey,
+                                                 uint32_t keyLen,
+                                                 uint16_t keyFlags, void* heap);
+WC_HSE_API uint32_t wc_HSE_ImportAesKey_alloc(wc_HSE_Context_t* hseCtx,
+                                              const uint8_t *pKey,
+                                              uint32_t keyLen,
+                                              uint16_t keyFlags);
+#endif
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_ImportAesKey_native_ex(wc_HSE_Context_t* hseCtx,
+                                                  uint8_t muInstance,
+                                                  int8_t requestedCh,
+                                                  const uint8_t *pKey,
+                                                  uint32_t keyLen,
+                                                  uint16_t keyFlags,
+                                                  void* heap);
+WC_HSE_API uint32_t wc_HSE_ImportAesKey_native(wc_HSE_Context_t* hseCtx,
+                                               const uint8_t *pKey,
+                                               uint32_t keyLen,
+                                               uint16_t keyFlags);
+#endif
+
+/* AES-CBC/ECB HAL: inputLen > 0 multiple of 16; *pOutputLen is in capacity
+ * (>= inputLen) and set to inputLen on OK. Returns OK, INVALID_PARAM, TIMEOUT,
+ * HSE srv rsp (KEY_EMPTY/NOT_ALLOWED), or wrapper GENERAL_ERROR/acqRet. */
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Encrypt_ex(wc_HSE_Context_t* hseCtx,
+                                              uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              const uint8_t *pIV,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen,
+                                              uint8_t *pOutput,
+                                              uint32_t *pOutputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Encrypt(wc_HSE_Context_t* hseCtx,
+                                           const uint8_t *pIV,
+                                           const uint8_t *pInput,
+                                           uint32_t inputLen, uint8_t *pOutput,
+                                           uint32_t *pOutputLen);
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Decrypt_ex(wc_HSE_Context_t* hseCtx,
+                                              uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              const uint8_t *pIV,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen,
+                                              uint8_t *pOutput,
+                                              uint32_t *pOutputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Decrypt(wc_HSE_Context_t* hseCtx,
+                                           const uint8_t *pIV,
+                                           const uint8_t *pInput,
+                                           uint32_t inputLen, uint8_t *pOutput,
+                                           uint32_t *pOutputLen);
+#if defined(HAVE_AES_ECB) || defined(WOLFSSL_AES_DIRECT)
+WC_HSE_API uint32_t wc_HSE_AES_ECB_ex(wc_HSE_Context_t* hseCtx,
+                                      uint8_t muInstance, int8_t requestedCh,
+                                      uint8_t cipherDir, const uint8_t *pInput,
+                                      uint32_t inputLen, uint8_t *pOutput,
+                                      uint32_t *pOutputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_ECB(wc_HSE_Context_t* hseCtx, uint8_t cipherDir,
+                                   const uint8_t *pInput, uint32_t inputLen,
+                                   uint8_t *pOutput, uint32_t *pOutputLen);
+#endif
+/* AES-GCM one-pass HAL: tagLen in {4,8,12..16} >= WOLFSSL_MIN_AUTH_TAG_SZ.
+ * Returns OK, INVALID_PARAM, VERIFY_FAILED, TIMEOUT, HSE srv rsp, or wrapper
+ * GENERAL_ERROR/acqRet. Decrypt err: _alloc unwritten; _native zeroes. */
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Encrypt_ex(wc_HSE_Context_t* hseCtx,
+                                              uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              const uint8_t *pIV,
+                                              uint32_t ivLen,
+                                              const uint8_t *pAAD,
+                                              uint32_t aadLen,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen,
+                                              uint8_t *pOutput, uint8_t *pTag,
+                                              uint32_t tagLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Encrypt(wc_HSE_Context_t* hseCtx,
+                                           const uint8_t *pIV, uint32_t ivLen,
+                                           const uint8_t *pAAD, uint32_t aadLen,
+                                           const uint8_t *pInput,
+                                           uint32_t inputLen, uint8_t *pOutput,
+                                           uint8_t *pTag, uint32_t tagLen);
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Decrypt_ex(wc_HSE_Context_t* hseCtx,
+                                              uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              const uint8_t *pIV,
+                                              uint32_t ivLen,
+                                              const uint8_t *pAAD,
+                                              uint32_t aadLen,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen,
+                                              uint8_t *pOutput,
+                                              const uint8_t *pTag,
+                                              uint32_t tagLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Decrypt(wc_HSE_Context_t* hseCtx,
+                                           const uint8_t *pIV, uint32_t ivLen,
+                                           const uint8_t *pAAD, uint32_t aadLen,
+                                           const uint8_t *pInput,
+                                           uint32_t inputLen, uint8_t *pOutput,
+                                           const uint8_t *pTag,
+                                           uint32_t tagLen);
+/* Streaming AEAD (GCM) HAL: Update 16B multiples; Finish requires prior Start
+ * matching dir & tagLen in {4,8,12..16} >= MIN_AUTH_TAG_SZ. Returns OK,
+ * INVALID_PARAM, VERIFY_FAILED, TIMEOUT, HSE srv rsp, or wrapper error. */
+WC_HSE_API uint32_t wc_HSE_AEAD_Start_ex(wc_HSE_Context_t* hseCtx,
+                                         uint8_t muInstance, int8_t requestedCh,
+                                         uint8_t streamId, uint8_t cipherDir,
+                                         const uint8_t *pIV, uint32_t ivLen,
+                                         const uint8_t *pAAD, uint32_t aadLen,
+                                         void* heap);
+WC_HSE_API uint32_t wc_HSE_AEAD_Start(wc_HSE_Context_t* hseCtx,
+                                      uint8_t streamId, uint8_t cipherDir,
+                                      const uint8_t *pIV, uint32_t ivLen,
+                                      const uint8_t *pAAD, uint32_t aadLen);
+WC_HSE_API uint32_t wc_HSE_AEAD_Update_ex(uint8_t muInstance,
+                                          int8_t requestedCh, uint8_t streamId,
+                                          const uint8_t *pInput,
+                                          uint32_t inputLen, uint8_t *pOutput,
+                                          void* heap);
+WC_HSE_API uint32_t wc_HSE_AEAD_Update(uint8_t streamId, const uint8_t *pInput,
+                                       uint32_t inputLen, uint8_t *pOutput);
+WC_HSE_API uint32_t wc_HSE_AEAD_Finish_ex(uint8_t muInstance,
+                                          int8_t requestedCh, uint8_t streamId,
+                                          uint8_t cipherDir,
+                                          const uint8_t *pInput,
+                                          uint32_t inputLen, uint8_t *pOutput,
+                                          uint8_t *pTag, uint32_t tagLen,
+                                          void* heap);
+WC_HSE_API uint32_t wc_HSE_AEAD_Finish(uint8_t streamId, uint8_t cipherDir,
+                                       const uint8_t *pInput, uint32_t inputLen,
+                                       uint8_t *pOutput, uint8_t *pTag,
+                                       uint32_t tagLen);
+#ifndef WC_HSE_NO_ALLOC
+/* Bounce-buffer (_alloc) AES/GCM/AEAD HAL: allocated via heap hint; on any
+ * error pOutput is never written. Same WC_HSE_SRV_RSP_* codes as dispatch. */
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Encrypt_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                                    uint8_t muInstance,
+                                                    int8_t requestedCh,
+                                                    const uint8_t *pIV,
+                                                    const uint8_t *pInput,
+                                                    uint32_t inputLen,
+                                                    uint8_t *pOutput,
+                                                    uint32_t *pOutputLen,
+                                                    void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Encrypt_alloc(wc_HSE_Context_t* hseCtx,
+                                                 const uint8_t *pIV,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pOutput,
+                                                 uint32_t *pOutputLen);
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Decrypt_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                                    uint8_t muInstance,
+                                                    int8_t requestedCh,
+                                                    const uint8_t *pIV,
+                                                    const uint8_t *pInput,
+                                                    uint32_t inputLen,
+                                                    uint8_t *pOutput,
+                                                    uint32_t *pOutputLen,
+                                                    void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Decrypt_alloc(wc_HSE_Context_t* hseCtx,
+                                                 const uint8_t *pIV,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pOutput,
+                                                 uint32_t *pOutputLen);
+#if defined(HAVE_AES_ECB) || defined(WOLFSSL_AES_DIRECT)
+WC_HSE_API uint32_t wc_HSE_AES_ECB_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                            uint8_t muInstance,
+                                            int8_t requestedCh,
+                                            uint8_t cipherDir,
+                                            const uint8_t *pInput,
+                                            uint32_t inputLen, uint8_t *pOutput,
+                                            uint32_t *pOutputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_ECB_alloc(wc_HSE_Context_t* hseCtx,
+                                         uint8_t cipherDir,
+                                         const uint8_t *pInput,
+                                         uint32_t inputLen, uint8_t *pOutput,
+                                         uint32_t *pOutputLen);
+#endif
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Encrypt_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                                    uint8_t muInstance,
+                                                    int8_t requestedCh,
+                                                    const uint8_t *pIV,
+                                                    uint32_t ivLen,
+                                                    const uint8_t *pAAD,
+                                                    uint32_t aadLen,
+                                                    const uint8_t *pInput,
+                                                    uint32_t inputLen,
+                                                    uint8_t *pOutput,
+                                                    uint8_t *pTag,
+                                                    uint32_t tagLen,
+                                                    void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Encrypt_alloc(wc_HSE_Context_t* hseCtx,
+                                                 const uint8_t *pIV,
+                                                 uint32_t ivLen,
+                                                 const uint8_t *pAAD,
+                                                 uint32_t aadLen,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pOutput,
+                                                 uint8_t *pTag,
+                                                 uint32_t tagLen);
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Decrypt_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                                    uint8_t muInstance,
+                                                    int8_t requestedCh,
+                                                    const uint8_t *pIV,
+                                                    uint32_t ivLen,
+                                                    const uint8_t *pAAD,
+                                                    uint32_t aadLen,
+                                                    const uint8_t *pInput,
+                                                    uint32_t inputLen,
+                                                    uint8_t *pOutput,
+                                                    const uint8_t *pTag,
+                                                    uint32_t tagLen,
+                                                    void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Decrypt_alloc(wc_HSE_Context_t* hseCtx,
+                                                 const uint8_t *pIV,
+                                                 uint32_t ivLen,
+                                                 const uint8_t *pAAD,
+                                                 uint32_t aadLen,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pOutput,
+                                                 const uint8_t *pTag,
+                                                 uint32_t tagLen);
+WC_HSE_API uint32_t wc_HSE_AEAD_Start_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                               uint8_t muInstance,
+                                               int8_t requestedCh,
+                                               uint8_t streamId,
+                                               uint8_t cipherDir,
+                                               const uint8_t *pIV,
+                                               uint32_t ivLen,
+                                               const uint8_t *pAAD,
+                                               uint32_t aadLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_AEAD_Start_alloc(wc_HSE_Context_t* hseCtx,
+                                            uint8_t streamId, uint8_t cipherDir,
+                                            const uint8_t *pIV, uint32_t ivLen,
+                                            const uint8_t *pAAD,
+                                            uint32_t aadLen);
+WC_HSE_API uint32_t wc_HSE_AEAD_Update_alloc_ex(uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t streamId,
+                                                const uint8_t *pInput,
+                                                uint32_t inputLen,
+                                                uint8_t *pOutput, void* heap);
+WC_HSE_API uint32_t wc_HSE_AEAD_Update_alloc(uint8_t streamId,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen,
+                                             uint8_t *pOutput);
+WC_HSE_API uint32_t wc_HSE_AEAD_Finish_alloc_ex(uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t streamId,
+                                                uint8_t cipherDir,
+                                                const uint8_t *pInput,
+                                                uint32_t inputLen,
+                                                uint8_t *pOutput,
+                                                uint8_t *pTag, uint32_t tagLen,
+                                                void* heap);
+WC_HSE_API uint32_t wc_HSE_AEAD_Finish_alloc(uint8_t streamId,
+                                             uint8_t cipherDir,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen,
+                                             uint8_t *pOutput, uint8_t *pTag,
+                                             uint32_t tagLen);
+#endif /* !WC_HSE_NO_ALLOC */
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+/* Zero-copy (_native) AES/GCM/AEAD HAL: buffers must pass wc_HSE_CanDma();
+ * GCM/AEAD Finish return INVALID_PARAM under STRICT_CACHE_ALIGN; decrypt error
+ * zeroes pOutput unless TIMEOUT (buffers stay HSE-owned until reclaim). */
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Encrypt_native_ex(wc_HSE_Context_t* hseCtx,
+                                                     uint8_t muInstance,
+                                                     int8_t requestedCh,
+                                                     const uint8_t *pIV,
+                                                     const uint8_t *pInput,
+                                                     uint32_t inputLen,
+                                                     uint8_t *pOutput,
+                                                     uint32_t *pOutputLen,
+                                                     void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Encrypt_native(wc_HSE_Context_t* hseCtx,
+                                                  const uint8_t *pIV,
+                                                  const uint8_t *pInput,
+                                                  uint32_t inputLen,
+                                                  uint8_t *pOutput,
+                                                  uint32_t *pOutputLen);
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Decrypt_native_ex(wc_HSE_Context_t* hseCtx,
+                                                     uint8_t muInstance,
+                                                     int8_t requestedCh,
+                                                     const uint8_t *pIV,
+                                                     const uint8_t *pInput,
+                                                     uint32_t inputLen,
+                                                     uint8_t *pOutput,
+                                                     uint32_t *pOutputLen,
+                                                     void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_CBC_Decrypt_native(wc_HSE_Context_t* hseCtx,
+                                                  const uint8_t *pIV,
+                                                  const uint8_t *pInput,
+                                                  uint32_t inputLen,
+                                                  uint8_t *pOutput,
+                                                  uint32_t *pOutputLen);
+#if defined(HAVE_AES_ECB) || defined(WOLFSSL_AES_DIRECT)
+WC_HSE_API uint32_t wc_HSE_AES_ECB_native_ex(wc_HSE_Context_t* hseCtx,
+                                             uint8_t muInstance,
+                                             int8_t requestedCh,
+                                             uint8_t cipherDir,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen,
+                                             uint8_t *pOutput,
+                                             uint32_t *pOutputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_ECB_native(wc_HSE_Context_t* hseCtx,
+                                          uint8_t cipherDir,
+                                          const uint8_t *pInput,
+                                          uint32_t inputLen, uint8_t *pOutput,
+                                          uint32_t *pOutputLen);
+#endif
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Encrypt_native_ex(wc_HSE_Context_t* hseCtx,
+                                                     uint8_t muInstance,
+                                                     int8_t requestedCh,
+                                                     const uint8_t *pIV,
+                                                     uint32_t ivLen,
+                                                     const uint8_t *pAAD,
+                                                     uint32_t aadLen,
+                                                     const uint8_t *pInput,
+                                                     uint32_t inputLen,
+                                                     uint8_t *pOutput,
+                                                     uint8_t *pTag,
+                                                     uint32_t tagLen,
+                                                     void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Encrypt_native(wc_HSE_Context_t* hseCtx,
+                                                  const uint8_t *pIV,
+                                                  uint32_t ivLen,
+                                                  const uint8_t *pAAD,
+                                                  uint32_t aadLen,
+                                                  const uint8_t *pInput,
+                                                  uint32_t inputLen,
+                                                  uint8_t *pOutput,
+                                                  uint8_t *pTag,
+                                                  uint32_t tagLen);
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Decrypt_native_ex(wc_HSE_Context_t* hseCtx,
+                                                     uint8_t muInstance,
+                                                     int8_t requestedCh,
+                                                     const uint8_t *pIV,
+                                                     uint32_t ivLen,
+                                                     const uint8_t *pAAD,
+                                                     uint32_t aadLen,
+                                                     const uint8_t *pInput,
+                                                     uint32_t inputLen,
+                                                     uint8_t *pOutput,
+                                                     const uint8_t *pTag,
+                                                     uint32_t tagLen,
+                                                     void* heap);
+WC_HSE_API uint32_t wc_HSE_AES_GCM_Decrypt_native(wc_HSE_Context_t* hseCtx,
+                                                  const uint8_t *pIV,
+                                                  uint32_t ivLen,
+                                                  const uint8_t *pAAD,
+                                                  uint32_t aadLen,
+                                                  const uint8_t *pInput,
+                                                  uint32_t inputLen,
+                                                  uint8_t *pOutput,
+                                                  const uint8_t *pTag,
+                                                  uint32_t tagLen);
+WC_HSE_API uint32_t wc_HSE_AEAD_Start_native_ex(wc_HSE_Context_t* hseCtx,
+                                                uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t streamId,
+                                                uint8_t cipherDir,
+                                                const uint8_t *pIV,
+                                                uint32_t ivLen,
+                                                const uint8_t *pAAD,
+                                                uint32_t aadLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_AEAD_Start_native(wc_HSE_Context_t* hseCtx,
+                                             uint8_t streamId,
+                                             uint8_t cipherDir,
+                                             const uint8_t *pIV, uint32_t ivLen,
+                                             const uint8_t *pAAD,
+                                             uint32_t aadLen);
+WC_HSE_API uint32_t wc_HSE_AEAD_Update_native_ex(uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 uint8_t streamId,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pOutput, void* heap);
+WC_HSE_API uint32_t wc_HSE_AEAD_Update_native(uint8_t streamId,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen,
+                                              uint8_t *pOutput);
+WC_HSE_API uint32_t wc_HSE_AEAD_Finish_native_ex(uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 uint8_t streamId,
+                                                 uint8_t cipherDir,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pOutput,
+                                                 uint8_t *pTag, uint32_t tagLen,
+                                                 void* heap);
+WC_HSE_API uint32_t wc_HSE_AEAD_Finish_native(uint8_t streamId,
+                                              uint8_t cipherDir,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen,
+                                              uint8_t *pOutput, uint8_t *pTag,
+                                              uint32_t tagLen);
+#endif /* WC_HSE_ZERO_COPY_ENABLED */
+#endif /* WOLFSSL_S32K3_AES && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
 
 #ifdef __cplusplus
 }
