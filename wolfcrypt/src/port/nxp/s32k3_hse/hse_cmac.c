@@ -1279,7 +1279,7 @@ static void wc_s32k3_cmac_release_stream_ctx(wc_HSE_Context_t* hseCtx,
 }
 
 /* Poison context after any mid-stream HSE failure so later calls fail closed
- * until re-initialization; keeps aes->devCtx bound so Free still scrubs RAM. */
+ * until re-initialization; keeps aes->devCtx bound so Free cleans up state. */
 static void wc_s32k3_cmac_mark_failed(Cmac* cmac, wc_HSE_Context_t* hseCtx)
 {
     wc_s32k3_cmac_release_stream_ctx(hseCtx, cmac->aes.heap);
@@ -1298,6 +1298,67 @@ static int wc_s32k3_cmac_is_failed(const Cmac* cmac)
             WC_HSE_CMAC_CTX_FAILED);
 }
 
+/* Lock-free table of currently HSE-bound Cmac* pointers so keyed one-shot
+ * wc_AesCmacGenerate_ex() can detect pre-bound Cmac contexts without reading
+ * uninitialized memory on unbound/fresh caller Cmac structs. */
+#define WC_HSE_CMAC_BOUND_SLOTS 32U
+static const Cmac* s_cmacBound[WC_HSE_CMAC_BOUND_SLOTS];
+
+static void wc_s32k3_cmac_track_unbind(const Cmac* cmac)
+{
+    uint32_t i;
+    for (i = 0U; i < WC_HSE_CMAC_BOUND_SLOTS; i++) {
+#ifdef WC_HSE_SINGLE_THREADED
+        if (s_cmacBound[i] == cmac) {
+            s_cmacBound[i] = NULL;
+        }
+#else
+        const Cmac* expected = cmac;
+        (void)__atomic_compare_exchange_n(&s_cmacBound[i], &expected, NULL,
+                                          0, __ATOMIC_ACQ_REL,
+                                          __ATOMIC_RELAXED);
+#endif
+    }
+}
+
+static void wc_s32k3_cmac_track_bind(const Cmac* cmac)
+{
+    uint32_t i;
+    wc_s32k3_cmac_track_unbind(cmac);
+    for (i = 0U; i < WC_HSE_CMAC_BOUND_SLOTS; i++) {
+#ifdef WC_HSE_SINGLE_THREADED
+        if (s_cmacBound[i] == NULL) {
+            s_cmacBound[i] = cmac;
+            return;
+        }
+#else
+        const Cmac* expected = NULL;
+        if (__atomic_compare_exchange_n(&s_cmacBound[i], &expected, cmac,
+                                        0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_RELAXED)) {
+            return;
+        }
+#endif
+    }
+}
+
+static int wc_s32k3_cmac_is_tracked(const Cmac* cmac)
+{
+    uint32_t i;
+    for (i = 0U; i < WC_HSE_CMAC_BOUND_SLOTS; i++) {
+#ifdef WC_HSE_SINGLE_THREADED
+        if (s_cmacBound[i] == cmac) {
+            return 1;
+        }
+#else
+        if (__atomic_load_n(&s_cmacBound[i], __ATOMIC_ACQUIRE) == cmac) {
+            return 1;
+        }
+#endif
+    }
+    return 0;
+}
+
 int wc_s32k3_cmac_free(Cmac* cmac)
 {
     int ret;
@@ -1307,6 +1368,7 @@ int wc_s32k3_cmac_free(Cmac* cmac)
     if (cmac == NULL) {
         return BAD_FUNC_ARG;
     }
+    wc_s32k3_cmac_track_unbind(cmac);
 #ifdef WOLFSSL_HASH_KEEP
     wc_s32k3_cmac_clear_msg(cmac);
 #endif
@@ -1478,7 +1540,7 @@ static int wc_s32k3_cmac_stream_process_ex(Cmac* cmac, const byte* in,
     }
 
     /* Buffer-only update (<= 16B total): avoid HSE Start/Import/Export. */
-#if defined(WOLFSSL_HASH_KEEP) && defined(HSE_SPT_FAST_CMAC)
+#ifdef WOLFSSL_HASH_KEEP
     if (cmac->used == 0U && inSz <= WC_AES_BLOCK_SIZE - cmac->bufferSz) {
 #else
     if (inSz <= WC_AES_BLOCK_SIZE - cmac->bufferSz) {
@@ -1498,7 +1560,7 @@ static int wc_s32k3_cmac_stream_process_ex(Cmac* cmac, const byte* in,
         return ret;
     }
 
-#if defined(WOLFSSL_HASH_KEEP) && defined(HSE_SPT_FAST_CMAC)
+#ifdef WOLFSSL_HASH_KEEP
     if (cmac->used > 0U) {
         ret = wc_s32k3_cmac_feed_blocks_ex(cmac, hseCtx, cmac->msg, cmac->used,
                                            channel, (uint8_t)streamId);
@@ -1542,6 +1604,9 @@ int wc_s32k3_cmac_update_ex(Cmac* cmac, const byte* in, word32 inSz,
     if ((in == NULL && inSz != 0U) ||
         inSz > UINT32_MAX - WC_AES_BLOCK_SIZE) {
         return BAD_FUNC_ARG;
+    }
+    if (cmac->aes.devCtx != NULL && wc_s32k3_cmac_is_failed(cmac)) {
+        return WC_HW_E;
     }
     if (inSz == 0U) {
         return 0;
@@ -1606,6 +1671,10 @@ int wc_s32k3_cmac_update(Cmac* cmac, const byte* in, word32 inSz)
         (cmac->used == 0U && inSz <= WC_AES_BLOCK_SIZE - cmac->bufferSz)) {
         return wc_s32k3_cmac_update_ex(cmac, in, inSz, 0, 0);
     }
+#elif defined(WOLFSSL_HASH_KEEP)
+    if (cmac->used == 0U && inSz <= WC_AES_BLOCK_SIZE - cmac->bufferSz) {
+        return wc_s32k3_cmac_update_ex(cmac, in, inSz, 0, 0);
+    }
 #else
     if (inSz <= WC_AES_BLOCK_SIZE - cmac->bufferSz) {
         return wc_s32k3_cmac_update_ex(cmac, in, inSz, 0, 0);
@@ -1659,16 +1728,9 @@ int wc_s32k3_cmac_fast_final_ex(Cmac* cmac, byte* out, word32* outSz,
 
     reqSz  = *outSz;
     tagLen = WC_AES_BLOCK_SIZE;
-    if (reqSz == WC_AES_BLOCK_SIZE) {
-        rsp = wc_HSE_FastCmac_ex(hseCtx, cmac->id[WC_HSE_ID_MU], channel,
-                                 cmac->msg, cmac->used, out, &tagLen,
-                                 keyLen, cmac->aes.heap);
-    }
-    else {
-        rsp = wc_HSE_FastCmac_ex(hseCtx, cmac->id[WC_HSE_ID_MU], channel,
-                                 cmac->msg, cmac->used, fullTag, &tagLen,
-                                 keyLen, cmac->aes.heap);
-    }
+    rsp = wc_HSE_FastCmac_alloc_ex(hseCtx, cmac->id[WC_HSE_ID_MU], channel,
+                                   cmac->msg, cmac->used, fullTag, &tagLen,
+                                   keyLen, cmac->aes.heap);
     wc_s32k3_cmac_clear_msg(cmac);
 
     if (rsp != WC_HSE_SRV_RSP_OK) {
@@ -1677,10 +1739,8 @@ int wc_s32k3_cmac_fast_final_ex(Cmac* cmac, byte* out, word32* outSz,
         wc_s32k3_cmac_mark_failed(cmac, hseCtx);
         return wc_HSE_MapCmacError(rsp);
     }
-    if (reqSz < WC_AES_BLOCK_SIZE) {
-        XMEMCPY(out, fullTag, reqSz);
-        wc_ForceZero(fullTag, sizeof(fullTag));
-    }
+    XMEMCPY(out, fullTag, reqSz);
+    wc_ForceZero(fullTag, sizeof(fullTag));
     wc_ForceZero(cmac->buffer, sizeof(cmac->buffer));
     cmac->bufferSz = 0U;
     cmac->totalSz  = 0U;
@@ -1750,33 +1810,46 @@ int wc_s32k3_cmac_stream_final_ex(Cmac* cmac, byte* out, word32* outSz,
     reqSz  = *outSz;
     tagLen = WC_AES_BLOCK_SIZE;
     if (hseCtx->hseContextValid == 1U) {
+#ifdef WOLFSSL_HASH_KEEP
+        if (cmac->used > 0U) {
+            wc_ForceZero(out, reqSz);
+            wc_s32k3_cmac_mark_failed(cmac, hseCtx);
+            return BAD_STATE_E;
+        }
+#endif
         ret = wc_s32k3_cmac_start_or_import_ex(cmac, hseCtx, (uint8_t)streamId,
                                                keyLen, channel);
         if (ret != 0) {
             return ret;
         }
-        rsp = wc_HSE_Cmac_Finish_ex(cmac->id[WC_HSE_ID_MU], channel,
-                                    (uint8_t)streamId, cmac->buffer,
-                                    cmac->bufferSz, fullTag, &tagLen,
-                                    cmac->aes.heap);
+        rsp = wc_HSE_Cmac_Finish_alloc_ex(cmac->id[WC_HSE_ID_MU], channel,
+                                          (uint8_t)streamId, cmac->buffer,
+                                          cmac->bufferSz, fullTag, &tagLen,
+                                          cmac->aes.heap);
         wc_s32k3_cmac_release_stream_ctx(hseCtx, cmac->aes.heap);
     }
     else {
-#if defined(WOLFSSL_HASH_KEEP) && defined(HSE_SPT_FAST_CMAC)
+#ifdef WOLFSSL_HASH_KEEP
         if (cmac->used > 0U) {
-            rsp = wc_HSE_Cmac_OnePass_ex(hseCtx, cmac->id[WC_HSE_ID_MU],
-                                         channel, cmac->msg, cmac->used,
-                                         fullTag, &tagLen, keyLen,
-                                         cmac->aes.heap);
+            if (cmac->bufferSz > 0U) {
+                wc_ForceZero(out, reqSz);
+                wc_s32k3_cmac_mark_failed(cmac, hseCtx);
+                return BAD_STATE_E;
+            }
+            rsp = wc_HSE_Cmac_OnePass_alloc_ex(hseCtx, cmac->id[WC_HSE_ID_MU],
+                                               channel, cmac->msg, cmac->used,
+                                               fullTag, &tagLen, keyLen,
+                                               cmac->aes.heap);
             wc_s32k3_cmac_clear_msg(cmac);
         }
         else
 #endif
         {
-            rsp = wc_HSE_Cmac_OnePass_ex(hseCtx, cmac->id[WC_HSE_ID_MU],
-                                         channel, cmac->buffer,
-                                         cmac->bufferSz, fullTag, &tagLen,
-                                         keyLen, cmac->aes.heap);
+            rsp = wc_HSE_Cmac_OnePass_alloc_ex(hseCtx, cmac->id[WC_HSE_ID_MU],
+                                               channel, cmac->buffer,
+                                               cmac->bufferSz, fullTag,
+                                               &tagLen, keyLen,
+                                               cmac->aes.heap);
         }
     }
     if (rsp != WC_HSE_SRV_RSP_OK) {
@@ -1885,10 +1958,11 @@ static int wc_S32K3_CmacSetKey_HSE_ex(Cmac* cmac, const byte* key, word32 keySz,
     hseCtx = (wc_HSE_Context_t*)aes->devCtx;
 
     if (!skipImport) {
-        rsp = wc_HSE_ImportAesKey_ex(hseCtx, aes->id[WC_HSE_ID_MU],
-                                     channel, key, keySz,
-                                     wc_HSE_IdGetFlags(aes->id),
-                                     aes->heap);
+        /* Bounce caller key so WC_TIMEOUT_E never pins caller memory. */
+        rsp = wc_HSE_ImportAesKey_alloc_ex(hseCtx, aes->id[WC_HSE_ID_MU],
+                                           channel, key, keySz,
+                                           wc_HSE_IdGetFlags(aes->id),
+                                           aes->heap);
         if (rsp != WC_HSE_SRV_RSP_OK) {
             if (rsp == WC_HSE_SRV_RSP_TIMEOUT) {
                 /* HSE may finish import; keep bound & poisoned for Free. */
@@ -1911,6 +1985,7 @@ static int wc_S32K3_CmacSetKey_HSE_ex(Cmac* cmac, const byte* key, word32 keySz,
     aes->keylen = keySz;
     aes->rounds = 0U;
     cmac->type  = WC_CMAC_AES;
+    wc_s32k3_cmac_track_bind(cmac);
     return 0;
 }
 
@@ -1926,12 +2001,13 @@ int wc_S32K3_CryptoCb_Cmac(wc_CryptoInfo* info)
     if (info->cmac.type != WC_CMAC_AES) {
         return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
     }
-    /* Keyed one-shot: run on HSE only if Cmac was already bound by
-     * wc_InitCmac_Id(); decline uninitialized/unbound Cmac to software. */
+    /* Keyed one-shot: run on HSE only if Cmac* is tracked as bound by
+     * wc_InitCmac_Id(); never dereference *cmac on unbound/fresh structs. */
     cmac = info->cmac.cmac;
     if (info->cmac.key != NULL &&
         (info->cmac.in != NULL || info->cmac.out != NULL)) {
-        if (cmac->idLen == WC_HSE_ID_MIN_LEN &&
+        if (wc_s32k3_cmac_is_tracked(cmac) &&
+            cmac->idLen == WC_HSE_ID_MIN_LEN &&
             cmac->aes.idLen == WC_HSE_ID_MIN_LEN &&
             cmac->type == WC_CMAC_AES &&
             cmac->aes.rounds == 0U &&

@@ -289,8 +289,8 @@ enum WcHashAllocHse {
         WC_HSE_API int wc_S32K3_CryptoCb_Cmac(wc_CryptoInfo* info);
         #define WC_S32_CRYPTOCB_CMAC wc_S32K3_CryptoCb_Cmac
 
-        /* Best-effort erase of IMPORTed RAM key (SKIP_IMPORT untouched),
-         * wipe/free msg & devCtx. Returns BAD_FUNC_ARG if NULL, else 0. */
+        /* Wipe/free msg, buffer & devCtx while preserving HSE key slot (call
+         * wc_HSE_EraseKey to scrub). Returns BAD_FUNC_ARG if NULL, else 0. */
         WC_HSE_API int wc_s32k3_cmac_free(Cmac* cmac);
         /* Streaming CMAC update (do not mix wc_CMAC_Grow on HSE Cmac; fails
          * closed WC_HW_E after err). Returns 0, CRYPTOCB_UNAVAILABLE,

@@ -1234,7 +1234,7 @@ if (ret == 0) {
     ret = wc_CmacUpdate(&cmac, msg, msgSz);
 }
 if (ret == 0) {
-    ret = wc_CmacFinal(&cmac, tag, &tagSz); /* frees devCtx, scrubs RAM slot */
+    ret = wc_CmacFinal(&cmac, tag, &tagSz); /* frees devCtx, keeps RAM slot */
 }
 else {
     (void)wc_CmacFree(&cmac);
@@ -1262,26 +1262,29 @@ else {
   `WOLFSSL_S32K3_CMAC` is auto-enabled alongside any other active algorithms.
   Existing projects upgrading from AES-ECB-backed CMAC must: (1) add
   `hse_cmac.c` (plus `hse_aes.c` and `hse_mu.c` for shared key helpers) to
-  their build, (2) pass `key == NULL` for `WC_HSE_CTRL_SKIP_IMPORT` (non-NULL
-  placeholder keys now return `BAD_FUNC_ARG`), and (3) include
+  their build, (2) prefer `key == NULL` for `WC_HSE_CTRL_SKIP_IMPORT` (so
+  unregistered-device calls fail closed instead of installing a placeholder key
+  in software), and (3) include
   `WC_HSE_KF_USAGE_SIGN` on CMAC key slots (ENCRYPT/DECRYPT-only ECB slots fail
   closed with `WC_HW_E`). Alternatively, select an explicit `WOLFSSL_S32K3_*`
   gate list (for example `#define WOLFSSL_S32K3_TRNG` or `WOLFSSL_S32K3_AES`)
   to opt out of CMAC offload.
-- **`IMPORT` vs `SKIP_IMPORT` and key scrubbing:** Supports AES-128, AES-192,
+- **`IMPORT` vs `SKIP_IMPORT` and key persistence:** Supports AES-128, AES-192,
   and AES-256 keys (`BAD_FUNC_ARG` for other sizes); because HSE owns the key,
   all three sizes work even when software `NO_AES_128`/`NO_AES_192`/
   `NO_AES_256` disables a size. `WC_HSE_CTRL_IMPORT` requires
   `WC_HSE_KEY_CATALOG_ID_RAM` and a non-NULL `key` (`BAD_FUNC_ARG` on NVM/ROM
   to prevent overwriting provisioned slots); use distinct RAM slots for
-  concurrently live `IMPORT` `Cmac` objects so one context never overwrites or
-  erases another's key. `WC_HSE_CTRL_SKIP_IMPORT` requires
-  `key == NULL` (`BAD_FUNC_ARG` if a non-NULL placeholder key is passed, so
-  unregistered-device calls fail closed in `_InitCmac_common()` rather than
-  falling back to software with placeholder bytes) and an explicit `keySz`
-  (`16`, `24`, or `32`; the `(NULL, 0)` device-key init convention is not
-  supported), validating the slot bit length against `keySz * 8` via
-  `wc_HSE_GetKeyBitLen_ex()`. Do not call `wc_CMAC_Grow()` on an HSE-bound
+  concurrently live `IMPORT` `Cmac` objects so one context never overwrites
+  another's key. `WC_HSE_CTRL_SKIP_IMPORT` binds a pre-provisioned HSE slot in
+  zero HSE calls without importing or calling `wc_HSE_GetKeyBitLen_ex()`
+  (caller `key` bytes are ignored; prefer `key == NULL` so unregistered-device
+  calls fail closed in `_InitCmac_common()` rather than falling back to
+  software with placeholder bytes) and requires an explicit `keySz` (`16`,
+  `24`, or `32`; the `(NULL, 0)` device-key init convention is not supported).
+  HSE enforces slot presence, key type, and `WC_HSE_KF_USAGE_SIGN` when CMAC
+  runs; call `wc_HSE_GetKeyBitLen[_ex]()` explicitly if upfront slot inspection
+  is needed. Do not call `wc_CMAC_Grow()` on an HSE-bound
   `Cmac` when `WOLFSSL_HASH_KEEP` is enabled (the port uses `cmac->msg` as a
   fixed `WC_HSE_FAST_CMAC_MAX_SIZE` buffer; mixing `wc_CMAC_Grow()` causes
   subsequent updates to return `BAD_STATE_E` and poison the context until
@@ -1290,18 +1293,20 @@ else {
   `wc_AesCmacVerify_ex()` (constant-time tag comparison in wolfCrypt), so keys
   used for CMAC verification must include `WC_HSE_KF_USAGE_SIGN`.
   `cmac->aes.devCtx` stays bound
-  from init until `wc_CmacFree()` / `wc_s32k3_cmac_free()`, which performs a
-  best-effort erase of `IMPORT` RAM slots (and leaves `SKIP_IMPORT` slots
-  intact) and zeroizes any `WOLFSSL_HASH_KEEP` buffer before freeing. Always
+  from init until `wc_CmacFree()` / `wc_s32k3_cmac_free()`, which zeroizes and
+  frees any `WOLFSSL_HASH_KEEP` buffer, inline `cmac->buffer`, and `devCtx`
+  while preserving the HSE key slot (so keys persist across object lifetimes
+  and for `SKIP_IMPORT` reuse; call `wc_HSE_EraseKey[_ex]()` explicitly when
+  scrubbing an HSE RAM slot is required). Always
   pass an HSE-bound `Cmac` to `wc_CmacFree()` (or finalize via
   `wc_CmacFinal()`) before re-initializing it with `wc_InitCmac_Id()` or
   reusing it for keyed `wc_AesCmacGenerate_ex()` (since `_InitCmac_common()`
   zeroes the `Cmac` struct before invoking the callback), and after a
   `WC_TIMEOUT_E` from `wc_InitCmac_Id()` (the failed context stays bound and
-  poisoned so `wc_CmacFree()` still erases the RAM slot once reclaimed).
+  poisoned so `wc_CmacFree()` releases `devCtx` cleanly).
   Finalize or free every HSE-backed `Cmac` before calling
   `wc_S32K3_CryptoCb_UnRegisterDevice()` or `wolfCrypt_Cleanup()`, because
-  `devCtx` and `IMPORT` RAM slots are released through the CryptoCB free
+  `devCtx` is released through the CryptoCB free
   callback. If a non-NULL `heap` hint is passed to `wc_InitCmac_Id()`, keep
   that heap valid after any `WC_TIMEOUT_E` until the quarantined channel is
   reclaimed by `wc_HSE_ReclaimAllAbandoned()` (or `UnRegisterDevice()`).

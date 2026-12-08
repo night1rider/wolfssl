@@ -359,7 +359,7 @@
     #endif
     #ifndef WC_TEST_CMAC_ID
         #define WC_TEST_CMAC_ID \
-            { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
+            { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 3, 0, \
               WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_NONE, 0 }
     #endif
 #endif

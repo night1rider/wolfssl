@@ -124,8 +124,7 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
         case WC_ALGO_TYPE_CMAC:
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB CMAC (%d)\r\n", infoArg->cmac.type);
-            ret = WC_S32_CRYPTOCB_CMAC(infoArg);
-            break;
+            return WC_S32_CRYPTOCB_CMAC(infoArg);
 #endif
 #ifdef WC_S32_CRYPTOCB_SETKEY
         case WC_ALGO_TYPE_SETKEY:
