@@ -155,6 +155,7 @@ noinst_HEADERS+= \
                          wolfssl/wolfcrypt/libwolfssl_sources_asm.h
 
 noinst_HEADERS+= wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h
+noinst_HEADERS+= wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_she_source_cb.h
 
 # Installed unconditionally: settings.h includes nuvoton_settings.h whenever
 # WOLFSSL_NUVOTON_M2354 is set, so an installed tree needs it to preprocess.

@@ -117,7 +117,7 @@
 #endif
 
 /* Algorithm selection: define WOLFSSL_S32K3 for all supported HSE algos
- * (TRNG/SEED, SHA-256, AES, CMAC, ECC, RSA), or define WOLFSSL_S32K3_* gates.
+ * (TRNG/SEED, SHA-256, AES, CMAC, ECC, RSA, SHE), or WOLFSSL_S32K3_* gates.
  * WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS is internal, not for users. */
 
 /* Start assuming all algorithms enabled */
@@ -174,6 +174,17 @@
     #endif
 #endif
 
+#ifdef WOLFSSL_S32K3_SHE
+    #undef WOLFSSL_S32K3_SHE
+    #define WOLFSSL_S32K3_SHE
+    #define WC_HSE_SHE_EXPLICIT /* internal, not for users */
+    /* Additive gate: preserves WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS and
+     * SHE-first catalog layout for existing configs (e.g. static-memory). */
+    #if !defined(WC_HSE_CATALOG_SHE) && !defined(WC_HSE_NO_CATALOG_SHE)
+        #define WC_HSE_CATALOG_SHE
+    #endif
+#endif
+
 /* Disable S32K3 algorithms if core wolfSSL dependency is disabled */
 #if defined(WOLFSSL_S32K3_TRNG) && defined(WC_NO_RNG)
     #undef WOLFSSL_S32K3_TRNG
@@ -193,6 +204,16 @@
 #endif
 #if defined(WOLFSSL_S32K3_RSA) && defined(NO_RSA)
     #undef WOLFSSL_S32K3_RSA
+#endif
+#if defined(WOLFSSL_S32K3_SHE) && (!defined(WOLFSSL_SHE) || \
+    defined(NO_WC_SHE_IMPORT_M123) || defined(NO_AES) || \
+    (!defined(WOLFSSL_CMAC) && !defined(HAVE_CMAC_KDF)) || \
+    defined(NO_AES_CBC) || \
+    (!defined(WOLFSSL_AES_DIRECT) && !defined(WOLFSSL_AES_COUNTER) && \
+     !defined(WOLFSSL_AES_CFB) && !defined(WOLFSSL_AES_OFB) && \
+     !defined(WOLFSSL_AES_XTS) && !defined(WOLFSSL_DTLS13)))
+    #undef WOLFSSL_S32K3_SHE
+    #undef WC_HSE_SHE_EXPLICIT
 #endif
 
 /* =============================================================================
@@ -249,6 +270,13 @@
     #error "WOLFSSL_S32K3_RSA is incompatible with WC_HSE_NO_ALLOC"
 #endif
 
+/* Reject SHE + WC_HSE_NO_ALLOC: SHE CryptoCB bounces stack/caller buffers so
+ * HSE timeouts cannot DMA into popped stack or freed wc_SHE memory, and 1-16B
+ * SHE buffers fail WC_HSE_STRICT_CACHE_ALIGN without bounce allocation. */
+#if defined(WOLFSSL_S32K3_SHE) && defined(WC_HSE_NO_ALLOC)
+    #error "WOLFSSL_S32K3_SHE is incompatible with WC_HSE_NO_ALLOC"
+#endif
+
 /* Auto-enable All Algorithms (if none explicitly enabled) */
 #ifdef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
     #if !defined(WOLFSSL_S32K3_TRNG) && !defined(WC_NO_RNG)
@@ -281,7 +309,23 @@
         !defined(WOLFSSL_NO_RSA_SW)
         #define WOLFSSL_S32K3_RSA
     #endif
+    #if !defined(WOLFSSL_S32K3_SHE) && defined(WOLFSSL_SHE) && \
+        !defined(NO_WC_SHE_IMPORT_M123) && !defined(NO_AES) && \
+        (defined(WOLFSSL_CMAC) || defined(HAVE_CMAC_KDF)) && \
+        !defined(NO_AES_CBC) && \
+        (defined(WOLFSSL_AES_DIRECT) || defined(WOLFSSL_AES_COUNTER) || \
+         defined(WOLFSSL_AES_CFB) || defined(WOLFSSL_AES_OFB) || \
+         defined(WOLFSSL_AES_XTS) || defined(WOLFSSL_DTLS13)) && \
+        !defined(WC_HSE_NO_ALLOC)
+        #define WOLFSSL_S32K3_SHE
+    #endif
     #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+#endif
+
+#ifdef WOLFSSL_S32K3_SHE
+    #if !defined(WC_HSE_CATALOG_SHE) && !defined(WC_HSE_NO_CATALOG_SHE)
+        #define WC_HSE_CATALOG_SHE
+    #endif
 #endif
 
 #ifdef WOLFSSL_S32K3_SHA
@@ -443,6 +487,15 @@
         #define WC_HSE_RSA_KEYGEN_RETRY_DELAY   1000000U
     #endif
 #endif
+
+#ifdef WOLFSSL_S32K3_SHE
+    #ifndef WOLFSSL_SHE_EXTENDED
+        #define WOLFSSL_SHE_EXTENDED
+    #endif
+    #ifndef WOLF_PRIVATE_KEY_ID
+        #define WOLF_PRIVATE_KEY_ID
+    #endif
+#endif
 /* =============================================================================
  * Algorithm Selection Logic - END
  * ===========================================================================*/
@@ -488,7 +541,7 @@
     #endif
 
     /* RAM/NVM catalog group offsets when SHE groups precede other groups. */
-    #ifdef WOLFSSL_S32K3_SHE
+    #ifdef WC_HSE_CATALOG_SHE
         #define WC_TEST_NVM_SHE_OFFSET  5
         #define WC_TEST_RAM_SHE_OFFSET  1
     #else
@@ -633,6 +686,15 @@
 
 #if !defined(WC_USE_DEVID) && !defined(WC_NO_DEFAULT_DEVID)
     #define WC_USE_DEVID WOLFSSL_S32_DEVID
+#endif
+
+/* Stock wolfcrypt she_test() LoadKey sub-test uses static UID vectors on an
+ * id-less context; skip unless caller supplies WC_TEST_SHE_LOADKEY_ID. */
+#if defined(WOLFSSL_S32K3_SHE) && defined(WC_USE_DEVID) && \
+    !defined(WC_TEST_SHE_LOADKEY_ID)
+    #ifndef NO_WC_SHE_LOADKEY_TEST
+        #define NO_WC_SHE_LOADKEY_TEST
+    #endif
 #endif
 
 /* Per-tuple CryptoCB devIds (RNG: 6 class x MU tuples; SHA-256: 2 MUs).

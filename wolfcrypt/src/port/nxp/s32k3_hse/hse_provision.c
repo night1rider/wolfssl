@@ -44,7 +44,7 @@ wc_static_assert(WC_HSE_TEST_FLAGS_ALL_OPS ==
 /* Test catalog layouts (not for production); omit file if unused. */
 #ifdef WC_HSE_TEST_CATALOG_COMPACT
 const wc_hseKeyGroupCfgEntry_t NVM_Catalog[] = {
-#ifdef WOLFSSL_S32K3_SHE
+#ifdef WC_HSE_CATALOG_SHE
     { WC_HSE_ALL_MU_MASK, WC_HSE_KEY_OWNER_ANY, WC_HSE_KEY_TYPE_SHE, 12U,
       WC_HSE_KEY128_BITS, { 0U, 0U } },
     { WC_HSE_ALL_MU_MASK, WC_HSE_KEY_OWNER_ANY, WC_HSE_KEY_TYPE_SHE, 10U,
@@ -62,7 +62,7 @@ const wc_hseKeyGroupCfgEntry_t NVM_Catalog[] = {
 };
 
 const wc_hseKeyGroupCfgEntry_t RAM_Catalog[] = {
-#ifdef WOLFSSL_S32K3_SHE
+#ifdef WC_HSE_CATALOG_SHE
     { WC_HSE_ALL_MU_MASK, WC_HSE_KEY_OWNER_ANY, WC_HSE_KEY_TYPE_SHE, 1U,
       WC_HSE_KEY128_BITS, { 0U, 0U } },
 #endif
@@ -79,7 +79,7 @@ const wc_hseKeyGroupCfgEntry_t RAM_Catalog[] = {
 };
 #else
 const wc_hseKeyGroupCfgEntry_t NVM_Catalog[] = {
-#ifdef WOLFSSL_S32K3_SHE
+#ifdef WC_HSE_CATALOG_SHE
     { WC_HSE_ALL_MU_MASK, WC_HSE_KEY_OWNER_ANY, WC_HSE_KEY_TYPE_SHE, 12U,
       WC_HSE_KEY128_BITS, { 0U, 0U } },
     { WC_HSE_ALL_MU_MASK, WC_HSE_KEY_OWNER_ANY, WC_HSE_KEY_TYPE_SHE, 10U,
@@ -99,7 +99,7 @@ const wc_hseKeyGroupCfgEntry_t NVM_Catalog[] = {
 };
 
 const wc_hseKeyGroupCfgEntry_t RAM_Catalog[] = {
-#ifdef WOLFSSL_S32K3_SHE
+#ifdef WC_HSE_CATALOG_SHE
     { WC_HSE_ALL_MU_MASK, WC_HSE_KEY_OWNER_ANY, WC_HSE_KEY_TYPE_SHE, 1U,
       WC_HSE_KEY128_BITS, { 0U, 0U } },
 #endif

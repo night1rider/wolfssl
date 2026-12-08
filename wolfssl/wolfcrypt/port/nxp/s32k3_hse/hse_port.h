@@ -39,6 +39,10 @@
 #if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
     #include <wolfssl/wolfcrypt/rsa.h>
 #endif
+#if defined(WOLFSSL_SHE) && defined(WOLFSSL_S32K3_SHE)
+    #include <wolfssl/wolfcrypt/wc_she.h>
+#endif
+#include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_she_source_cb.h>
 
 /* HSE HAL visibility: internal (WC_HSE_LOCAL) by default; define
  * WC_HSE_PUBLIC (or WOLFSSL_S32K3_HSE_PUBLIC) to export publicly. */
@@ -511,6 +515,14 @@ typedef enum {
 #ifdef HSE_SPT_EXTEND_KEY_CATALOG
     #define WC_HSE_SRV_ID_EXTEND_KEY_CATALOG   HSE_SRV_ID_EXTEND_KEY_CATALOG
 #endif
+#ifdef HSE_SPT_SHE
+    #define WC_HSE_SRV_ID_SHE_LOAD_KEY         HSE_SRV_ID_SHE_LOAD_KEY
+    #define WC_HSE_SRV_ID_SHE_GET_ID           HSE_SRV_ID_SHE_GET_ID
+#endif
+#if defined(WOLFSSL_SHE) && defined(WOLFSSL_S32K3_SHE) && \
+    defined(WC_HSE_SHE_EXPLICIT) && !defined(HSE_SPT_SHE)
+    #error "WOLFSSL_S32K3_SHE requires HSE_SPT_SHE in HSE firmware interface"
+#endif
 
 /* Optional overrides:
  *   WC_HSE_RNG_RETRY_SRV_USES_RNG(srvId) - customize RNG-retry service IDs
@@ -653,7 +665,7 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
 #define WC_HSE_KEY_HANDLE_CATALOG(handle) \
     (((uint32_t)(handle) >> 16) & 0xFFU)
 
-#ifdef WOLFSSL_S32K3_SHE
+#ifdef WC_HSE_CATALOG_SHE
     #define WC_HSE_NVM_SHE_GROUPS   5
     #define WC_HSE_RAM_SHE_GROUPS   1
 #else
@@ -2384,6 +2396,89 @@ WC_HSE_API uint32_t wc_HSE_RsaPrivateEncrypt_native(wc_HSE_Context_t* hseCtx,
                                                     uint32_t *pOutLen);
 #endif
 #endif /* !NO_RSA && WOLFSSL_S32K3_RSA && (BUILDING_WOLFSSL || WC_HSE_PUB) */
+
+/* =============================================================================
+ *  SHE (Secure Hardware Extension) HAL
+ * ===========================================================================*/
+/* 6-bit NXP FID flag macros (WC_HSE_SHE_FLAG_*) and canonical key IDs
+ * (WC_S32K3_SHE_*_ID) live in s32k3_she_source_cb.h (included above). */
+
+#if defined(WOLFSSL_SHE) && defined(WOLFSSL_S32K3_SHE) && \
+    defined(HSE_SPT_SHE) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
+/* Direct SHE HAL APIs (WC_HSE_PUBLIC):
+ * - *_ex run on a caller-owned (muInstance, requestedCh) acquired via
+ *   wc_MU_AcquireChannel(); heap is used for bounce/descriptor allocations
+ *   and must stay valid until the channel is reclaimed after a timeout.
+ * - Non-_ex wrappers call wc_HSE_Init() and acquire/release a channel on
+ *   WC_HSE_MU_DEFAULT.
+ * - SheGetId*: challenge[16], uid[15], sreg[1], mac[16].
+ * - SheLoadKey*: sheGroupIndex (passed to HSE unchecked; valid 0..4),
+ *   m1[16], m2[32], m3[16], m4[32], m5[16].
+ * - _ex auto-dispatches to _native_ex when WC_HSE_ZERO_COPY_ENABLED &&
+ *   !WC_HSE_STRICT_CACHE_ALIGN and all buffers pass wc_HSE_CanDma(), otherwise
+ *   bounces through quarantined _alloc_ex.
+ * - _native* always returns WC_HSE_SRV_RSP_INVALID_PARAM under
+ *   WC_HSE_STRICT_CACHE_ALIGN (1-16B buffers < 32B cache line).
+ * - Returns WC_HSE_SRV_RSP_OK on success, WC_HSE_SRV_RSP_INVALID_PARAM on
+ *   NULL buffers, bounce-buffer/descriptor allocation failure, or non-DMA
+ *   buffers (_native_ex), WC_HSE_SRV_RSP_TIMEOUT on timeout (bounce buffers
+ *   are quarantined on _alloc_ex; caller buffers remain HSE-owned on _native*
+ *   until channel reclaim), another WC_HSE_SRV_RSP_* HSE status, or
+ *   WC_HSE_SRV_RSP_GENERAL_ERROR / cast acquire error (e.g. (uint32_t)WC_HW_E
+ *   or (uint32_t)BAD_MUTEX_E) from default-MU wrappers. */
+WC_HSE_API uint32_t wc_HSE_SheGetId_ex(uint8_t muInstance, int8_t requestedCh,
+                                       const byte* challenge, byte* uid,
+                                       byte* sreg, byte* mac, void* heap);
+WC_HSE_API uint32_t wc_HSE_SheGetId(const byte* challenge, byte* uid,
+                                    byte* sreg, byte* mac);
+WC_HSE_API uint32_t wc_HSE_SheGetId_alloc_ex(uint8_t muInstance,
+                                             int8_t requestedCh,
+                                             const byte* challenge, byte* uid,
+                                             byte* sreg, byte* mac,
+                                             void* heap);
+WC_HSE_API uint32_t wc_HSE_SheGetId_alloc(const byte* challenge, byte* uid,
+                                          byte* sreg, byte* mac);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_SheGetId_native_ex(uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              const byte* challenge, byte* uid,
+                                              byte* sreg, byte* mac,
+                                              void* heap);
+WC_HSE_API uint32_t wc_HSE_SheGetId_native(const byte* challenge, byte* uid,
+                                           byte* sreg, byte* mac);
+#endif
+
+WC_HSE_API uint32_t wc_HSE_SheLoadKey_ex(uint8_t muInstance, int8_t requestedCh,
+                                         uint8_t sheGroupIndex, const byte* m1,
+                                         const byte* m2, const byte* m3,
+                                         byte* m4, byte* m5, void* heap);
+WC_HSE_API uint32_t wc_HSE_SheLoadKey(uint8_t sheGroupIndex, const byte* m1,
+                                      const byte* m2, const byte* m3, byte* m4,
+                                      byte* m5);
+WC_HSE_API uint32_t wc_HSE_SheLoadKey_alloc_ex(uint8_t muInstance,
+                                               int8_t requestedCh,
+                                               uint8_t sheGroupIndex,
+                                               const byte* m1, const byte* m2,
+                                               const byte* m3, byte* m4,
+                                               byte* m5, void* heap);
+WC_HSE_API uint32_t wc_HSE_SheLoadKey_alloc(uint8_t sheGroupIndex,
+                                            const byte* m1, const byte* m2,
+                                            const byte* m3, byte* m4,
+                                            byte* m5);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_SheLoadKey_native_ex(uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t sheGroupIndex,
+                                                const byte* m1, const byte* m2,
+                                                const byte* m3, byte* m4,
+                                                byte* m5, void* heap);
+WC_HSE_API uint32_t wc_HSE_SheLoadKey_native(uint8_t sheGroupIndex,
+                                             const byte* m1, const byte* m2,
+                                             const byte* m3, byte* m4,
+                                             byte* m5);
+#endif
+#endif /* WOLFSSL_SHE && WOLFSSL_S32K3_SHE && HSE_SPT_SHE */
 
 #ifdef __cplusplus
 }

@@ -894,6 +894,12 @@ SHA-256, AES (CBC, ECB, GCM), and AES-CMAC offload:
   (`SetKey`), public key export (`ExportKey`), and direct pre-hashed
   RSASSA-PKCS1-v1.5 sign/verify HAL APIs (`wc_HSE_RsaSign*`,
   `wc_HSE_RsaVerify*`, `wc_s32k3_rsa_verify_wrapper*`) via `WOLFSSL_S32K3_RSA`.
+- **`WC_ALGO_TYPE_SHE` (SHE, when `WOLFSSL_SHE` + AES-CBC/CMAC/direct are
+  enabled):** Offloads `SHE_LOAD_KEY` (`WC_SHE_GENERATE_M4M5`) and `SHE_GET_ID`
+  (`WC_SHE_GET_UID`), plus extended 6-bit FID / group (0-4) M1-M3 generation
+  via `WOLFSSL_S32K3_SHE`. An optional pure-software source-side callback for
+  off-device M1-M5 generation is provided in `s32k3_she_source_cb.c` /
+  `s32k3_she_source_cb.h`.
 - **Per-tuple runtime selection:** Registering the umbrella device also
   registers six RNG child devIds covering `{DRG3, DRG4, PTG3} x {MU0, MU1}`
   and two SHA child devIds covering `{MU0, MU1}`.
@@ -917,12 +923,15 @@ your embedded project alongside wolfCrypt core sources (compile both
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_ecc.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_ecdh.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_rsa.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_she.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_pk.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_keys.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_cryptocb.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_util.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_provision.c` (optional manufacturing
   provisioning)
+- `wolfcrypt/src/port/nxp/s32k3_hse/s32k3_she_source_cb.c` (optional off-device
+  SHE M1-M5 generator)
 
 Define `WOLFSSL_S32` and `WOLFSSL_S32K3` in `user_settings.h` and provide
 include paths for the required NXP headers (`CPU_S32K388` is detected
@@ -966,9 +975,13 @@ auto-enables `WOLFSSL_S32K3_TRNG` (unless `WC_NO_RNG` is defined),
 `user_settings.h` and none of `NO_AES`, `WC_HSE_NO_ALLOC`, or
 `WOLFSSL_NO_AES_KEY_SET_CHECK` is defined), `WOLFSSL_S32K3_ECC` (when
 `HAVE_ECC` is defined and none of `WC_HSE_NO_ALLOC`, `NO_ECC_DHE`, or
-`WOLF_CRYPTO_CB_ONLY_ECC` is defined), and `WOLFSSL_S32K3_RSA` (unless `NO_RSA`,
+`WOLF_CRYPTO_CB_ONLY_ECC` is defined), `WOLFSSL_S32K3_RSA` (unless `NO_RSA`,
 `WC_HSE_NO_ALLOC`, `WOLF_CRYPTO_CB_ONLY_RSA`, or `WOLFSSL_NO_RSA_SW` is
-defined).
+defined), and `WOLFSSL_S32K3_SHE` (when `WOLFSSL_SHE`, AES-CBC, CMAC or
+`HAVE_CMAC_KDF`, and an AES-direct mode are enabled and neither
+`NO_WC_SHE_IMPORT_M123` nor `WC_HSE_NO_ALLOC` is defined; auto-enabling SHE
+does **not** define `WC_HSE_CATALOG_SHE` so existing non-SHE key-catalog
+group indices do not shift unexpectedly).
 Whenever `WOLFSSL_S32K3_SHA` is
 active, `WOLF_CRYPTO_CB_COPY` and `WOLFSSL_NO_HASH_RAW` are also forced.
 Whenever `WOLFSSL_S32K3_AES` is active, `WOLF_CRYPTO_CB_SETKEY` and
@@ -979,6 +992,16 @@ rejected at compile time). Whenever `WOLFSSL_S32K3_CMAC` is active,
 `WOLFSSL_CMAC` or `HAVE_CMAC_KDF` must be defined in `user_settings.h` before
 `settings.h` includes `hse_settings.h`; also define `WOLFSSL_AES_DIRECT` for
 software fallback and `wc_AesCmacGenerate_ex()`/`wc_AesCmacVerify_ex()`).
+Whenever `WOLFSSL_S32K3_SHE` is active, `WOLFSSL_SHE_EXTENDED` and
+`WOLF_PRIVATE_KEY_ID` are forced (and `NO_WC_SHE_LOADKEY_TEST` is defined when
+`WC_USE_DEVID` is set without `WC_TEST_SHE_LOADKEY_ID`); explicitly defining
+`WOLFSSL_S32K3_SHE` also defines `WC_HSE_CATALOG_SHE` (and suppresses other
+auto-enabled offloads only if SHE's dependencies are satisfied, so legacy
+catalog-only `WOLFSSL_S32K3_SHE` builds without `WOLFSSL_SHE` retain other
+offloads; new configs should define `WC_HSE_CATALOG_SHE` directly). Explicit
+`WOLFSSL_S32K3_SHE` fails at compile time with `#error` if `HSE_SPT_SHE` is
+absent from the HSE firmware headers, whereas auto-enabled SHE silently
+disables `WC_S32_CRYPTOCB_SHE`.
 Whenever `WOLFSSL_S32K3_RSA` is active, `WOLF_CRYPTO_CB_SETKEY`,
 `WOLF_CRYPTO_CB_EXPORT_KEY`, and `WOLF_PRIVATE_KEY_ID` are forced. Defining any
 individual algorithm gate (including `WOLFSSL_S32K3_RSA`) clears
@@ -1061,10 +1084,9 @@ if (ret == 0) {
 
 - **Heap cost and lifetime:** Messages `< 64` bytes stay in `sha.buffer` and
   finalize via HSE `ONE_PASS` with zero per-context heap allocation (and
-  without claiming a streaming slot). On the
-  first full 64-byte block (and on every `wc_Sha256Copy()` /
-  `wc_Sha256GetHash()`
-  of a streamed context), the port allocates a `wc_HSE_Context_t` plus
+  without claiming a streaming slot). On the first full 64-byte block (and on
+  every `wc_Sha256Copy()` / `wc_Sha256GetHash()` of a streamed context), the
+  port allocates a `wc_HSE_Context_t` plus
   `WC_MAX_STREAMING_CONTEXT_SIZE` (372 B) to persist HSE's exported stream
   state across updates; each streaming update performs Import + Update + Export
   round trips (requiring `HSE_SPT_STREAM_CTX_IMPORT_EXPORT` in the HSE
@@ -1163,12 +1185,12 @@ wc_AesSetKey(&aes, NULL, 16, iv, AES_ENCRYPTION); /* CBC, ECB, or 1-shot GCM */
     so keys persist across object lifetimes (and for subsequent `SKIP_IMPORT`
     reuse). Call `wc_HSE_EraseKey[_ex]()` explicitly when scrubbing an HSE RAM
     slot is required.
-  - `WC_HSE_CTRL_SKIP_IMPORT` (`0x01`): binds a pre-provisioned HSE slot in
-    zero HSE calls without importing, querying `GET_KEY_INFO`, or building a
-    software schedule (caller `key` bytes are ignored; requested `keylen` must
-    be 128 or 256 bits, and HSE enforces slot presence, key type, and usage
-    flags when a cipher runs; call `wc_HSE_GetKeyBitLen[_ex]()` explicitly if
-    upfront slot inspection is needed). Always verify
+  - `WC_HSE_CTRL_SKIP_IMPORT` (`0x01`): binds a pre-provisioned HSE slot (RAM,
+    NVM, or SHE) in zero HSE calls without importing, querying `GET_KEY_INFO`,
+    or building a software schedule (caller `key` bytes are ignored; requested
+    `keylen` must be 128 or 256 bits, and HSE enforces slot presence, key type,
+    and usage flags when a cipher runs; call `wc_HSE_GetKeyBitLen[_ex]()`
+    explicitly if upfront slot inspection is needed). Always verify
     `wc_S32K3_CryptoCb_RegisterDevice()` succeeded and
     prefer `wc_AesSetKey(&aes, NULL, keyLen, iv, AES_ENCRYPTION)` or direct
     `wc_S32K3_AesSetKey_HSE(&aes, NULL, keyLen, iv)` (both work for CBC, ECB,
@@ -1188,11 +1210,11 @@ wc_AesSetKey(&aes, NULL, 16, iv, AES_ENCRYPTION); /* CBC, ECB, or 1-shot GCM */
   `aes->reg` on non-timeout failure (in-place `in == out` callers must
   re-supply input before retrying; on timeout `aes->reg` is not rewritten while
   HSE may still read it). Raw `wc_HSE_AES_ECB*` HAL entry points are compiled
-  only when
-  `HAVE_AES_ECB` or `WOLFSSL_AES_DIRECT` is enabled. KeyWrap/KeyUnWrap (when
-  `HAVE_AES_ECB` is set) and `wc_AesEncryptDirect()`/`wc_AesDecryptDirect()`
-  (under `WC_AES_DIRECT_CRYPTO_CB`) also route through HSE ECB on HSE-bound
-  objects, including `SKIP_IMPORT` keys, at one HSE request per 16-byte block.
+  only when `HAVE_AES_ECB` or `WOLFSSL_AES_DIRECT` is enabled. KeyWrap/KeyUnWrap
+  (when `HAVE_AES_ECB` is set) and `wc_AesEncryptDirect()` /
+  `wc_AesDecryptDirect()` (under `WC_AES_DIRECT_CRYPTO_CB`) also route through
+  HSE ECB on HSE-bound objects, including `SKIP_IMPORT` keys, at one HSE request
+  per 16-byte block.
   Direct HAL `wc_HSE_ImportAesKey*()` pre-erases RAM slots only (NVM slots are
   not pre-erased).
   One-shot GCM acquires an HSE stream slot and an MU channel, chunks payloads
@@ -1303,15 +1325,16 @@ else {
   `WC_HSE_KEY_CATALOG_ID_RAM` and a non-NULL `key` (`BAD_FUNC_ARG` on NVM/ROM
   to prevent overwriting provisioned slots); use distinct RAM slots for
   concurrently live `IMPORT` `Cmac` objects so one context never overwrites
-  another's key. `WC_HSE_CTRL_SKIP_IMPORT` binds a pre-provisioned HSE slot in
-  zero HSE calls without importing or calling `wc_HSE_GetKeyBitLen_ex()`
-  (caller `key` bytes are ignored; prefer `key == NULL` so unregistered-device
-  calls fail closed in `_InitCmac_common()` rather than falling back to
-  software with placeholder bytes) and requires an explicit `keySz` (`16`,
-  `24`, or `32`; the `(NULL, 0)` device-key init convention is not supported).
-  HSE enforces slot presence, key type, and `WC_HSE_KF_USAGE_SIGN` when CMAC
-  runs; call `wc_HSE_GetKeyBitLen[_ex]()` explicitly if upfront slot inspection
-  is needed. Do not call `wc_CMAC_Grow()` on an HSE-bound
+  another's key. `WC_HSE_CTRL_SKIP_IMPORT` binds a pre-provisioned HSE slot
+  (RAM, NVM, or SHE) in zero HSE calls without importing or calling
+  `wc_HSE_GetKeyBitLen_ex()` (caller `key` bytes are ignored; prefer
+  `key == NULL` so unregistered-device calls fail closed in `_InitCmac_common()`
+  rather than falling back to software with placeholder bytes) and requires an
+  explicit `keySz` (`16`, `24`, or `32`; the `(NULL, 0)` device-key init
+  convention is not supported). HSE enforces slot presence, key type, and
+  `WC_HSE_KF_USAGE_SIGN` when CMAC runs; call `wc_HSE_GetKeyBitLen[_ex]()`
+  explicitly if upfront slot inspection is needed. Do not call `wc_CMAC_Grow()`
+  on an HSE-bound
   `Cmac` when `WOLFSSL_HASH_KEEP` is enabled (the port uses `cmac->msg` as a
   fixed `WC_HSE_FAST_CMAC_MAX_SIZE` buffer; mixing `wc_CMAC_Grow()` causes
   subsequent updates to return `BAD_STATE_E` and poison the context until
@@ -1339,26 +1362,26 @@ else {
   reclaimed by `wc_HSE_ReclaimAllAbandoned()` (or `UnRegisterDevice()`).
 - **One-shot, streaming, Fast CMAC, and heap usage:** Keyed one-shot
   `wc_AesCmacGenerate_ex()` / `wc_AesCmacVerify_ex()` calls (`key != NULL` and
-  either `in != NULL` or `out != NULL`) supply no HSE key-slot `id[]` and pass
-  uninitialized `Cmac` storage, so `wc_S32K3_CryptoCb_Cmac()` declines them
-  with `CRYPTOCB_UNAVAILABLE` without inspecting `cmac` (running in software);
-  callers using HSE should use `wc_InitCmac_Id()` followed by
-  `wc_CmacUpdate()`/`wc_CmacFinal()` (or keyless
-  `wc_AesCmacGenerate_ex(..., key=NULL, keySz=0, ...)`; note that when
+  `in != NULL && out != NULL`) run on HSE if the `Cmac` object was already
+  initialized via `wc_InitCmac_Id()`, and otherwise decline with
+  `CRYPTOCB_UNAVAILABLE` (running in software without inspecting unbound
+  context pointers); keyless `wc_AesCmacGenerate_ex(..., key=NULL, keySz=0,`
+  `...)` also runs on an `wc_InitCmac_Id()`-bound context (note that when
   `in == NULL && inSz == 0`, upstream `cmac.c` returns from the CryptoCB Final
   branch directly without calling `wc_CmacFree()`, so call `wc_CmacFree()`
   afterwards or pass a non-NULL `in` pointer). Streaming acquires a
   pooled HSE stream slot and MU channel only when HSE work is required
   (buffer-only updates `<= 16` bytes avoid stream/channel acquisition and HSE
   round-trips), chunks updates at `WC_HSE_CMAC_INPUT_MAX_SIZE` (default
-  `1792U`), bounces all payloads, stream contexts (`372` bytes), and tag
-  lengths through port-owned DMA buffers for timeout safety, and persists the
+  `1792U`), dispatches via zero-copy `_ex` helpers when
+  `WC_HSE_ZERO_COPY_ENABLED` is active and buffers are DMA-reachable (otherwise
+  bouncing through quarantined port-owned DMA buffers), and persists the
   exported HSE stream context across calls. When both `WOLFSSL_HASH_KEEP` and
   `HSE_SPT_FAST_CMAC` are enabled, messages whose cumulative length stays
   `<= WC_HSE_FAST_CMAC_MAX_SIZE` (default `255U`) are buffered in a single
   fixed-size `WC_HSE_FAST_CMAC_MAX_SIZE`-byte heap allocation (no `XREALLOC`)
   without acquiring an HSE stream or channel, and dispatched via
-  `wc_HSE_FastCmac_alloc_ex()` at Final; crossing the limit drains `cmac->msg`
+  `wc_HSE_FastCmac_ex()` at Final; crossing the limit drains `cmac->msg`
   and the new input into streaming CMAC under a single Start/Export and
   zeroizes/frees `cmac->msg`. Without `HSE_SPT_FAST_CMAC`, `WOLFSSL_HASH_KEEP`
   buffering is bypassed and updates stream directly.
@@ -1381,9 +1404,9 @@ else {
 #### ECC / ECDH offload usage and lifecycle
 
 When `HAVE_ECC` is enabled (and `WC_HSE_NO_ALLOC` is not set),
-`WOLFSSL_S32K3_ECC`
-offloads NIST P-256 and P-521 ECDSA sign/verify, keypair generation, public-key
-export, and optional HSE key-handle ECDH through `WOLFSSL_S32_DEVID`:
+`WOLFSSL_S32K3_ECC` offloads NIST P-256 and P-521 ECDSA sign/verify, keypair
+generation, public-key export, and optional HSE key-handle ECDH through
+`WOLFSSL_S32_DEVID`:
 
 - **7-byte `id[]` layout and required `WC_HSE_KF_*` flags:** Initialize keys
   with `wc_ecc_init_id(&key, id, sizeof(id), heap, WOLFSSL_S32_DEVID)` using the
@@ -1480,9 +1503,9 @@ wc_ecc_shared_secret(&hwPriv, &hwPeerPub, out, &outLen);
 ```
 
 - **ExportKey, size queries, and free lifecycle:**
-  `wc_S32K3_CryptoCb_ExportKey()`
-  exports only the public key from HSE (private scalar export is rejected with
-  `BAD_FUNC_ARG` by wolfCrypt). `WC_PK_TYPE_EC_GET_SIZE` and
+  `wc_S32K3_CryptoCb_ExportKey()` exports only the public key from HSE (private
+  scalar export is rejected with `BAD_FUNC_ARG` by wolfCrypt).
+  `WC_PK_TYPE_EC_GET_SIZE` and
   `WC_PK_TYPE_EC_GET_SIG_SIZE` query the HSE slot when `key->dp == NULL`.
   `wc_ecc_free()` invokes `wc_s32k3_ecc_free_ctx()`, which frees only the host
   `devCtx` and leaves HSE key slots intact (matching `wc_s32k3_aes_free()` and
@@ -1544,11 +1567,10 @@ wc_ecc_shared_secret(&hwPriv, &hwPeerPub, out, &outLen);
   RSA public keys (`WC_HSE_KEY_TYPE_RSA_PUB`) may reside in RAM or NVM. Every
   live `RsaKey` must use a unique HSE slot ID; keys referencing a
   pre-provisioned slot (including per-handshake keys) must set
-  `WC_HSE_CTRL_SKIP_IMPORT` so decoding does not overwrite an NVM key and
-  freeing does not erase a shared RAM slot. On `wc_FreeRsaKey()`
-  (`wc_s32k3_rsa_free_ctx()`), `IMPORT`ed **RAM** RSA slots are best-effort
-  erased; NVM and `SKIP_IMPORT` slots are left intact (call `wc_HSE_EraseKey()`
-  explicitly when erasing a persistent NVM slot):
+  `WC_HSE_CTRL_SKIP_IMPORT` so decoding does not overwrite an existing slot.
+  On `wc_FreeRsaKey()` (`wc_s32k3_rsa_free_ctx()`), host-side `devCtx` is
+  freed while HSE RAM/NVM slots are left persistent (call `wc_HSE_EraseKey()`
+  explicitly when erasing a slot):
 
 ```c
 byte id[WC_HSE_ID_MIN_LEN] = {
@@ -1589,7 +1611,9 @@ wc_RsaPrivateKeyDecode(der, &idx, &key, derSz); /* imports into NVM slot 0 */
   `*result = 1` on match, and returns `SIG_VERIFY_E` with `*result = 0` on
   `WC_HSE_SRV_RSP_VERIFY_FAILED`.
   `wc_HSE_RsaPublicDecrypt*` and `wc_HSE_RsaPrivateEncrypt*` perform raw
-  `NO_PADDING` exponentiation only and do not return a signature verdict.
+  `NO_PADDING` exponentiation only (`wc_HSE_RsaPublicDecrypt*` takes an
+  `int* pResult` status output cleared to `0` on entry and set to `1` on
+  `WC_HSE_SRV_RSP_OK`, returning `WC_HSE_SRV_RSP_INVALID_PARAM` if `NULL`).
   `wc_HSE_RsaPrivateEncrypt_ex()` and CryptoCB `RSA_PUBLIC_DECRYPT` always
   bounce output through the quarantined `_alloc` DMA buffer so a late HSE
   completion after a timeout cannot write into freed caller memory or
@@ -1685,12 +1709,157 @@ wc_RsaPrivateKeyDecode(der, &idx, &key, derSz); /* imports into NVM slot 0 */
   and optional SW keygen/fallback and bounces CryptoCB output through
   quarantined port-owned DMA buffers).
 
+#### SHE offload usage and lifecycle (`WOLFSSL_S32K3_SHE`)
+
+Defining `WOLFSSL_SHE` together with AES-CBC (`!NO_AES`, `!NO_AES_CBC`),
+CMAC (`WOLFSSL_CMAC` or `HAVE_CMAC_KDF`), AES direct (`WOLFSSL_AES_DIRECT` or
+a mode that derives it in `settings.h` such as `WOLFSSL_AES_COUNTER`, `CFB`,
+`OFB`, `XTS`, or `WOLFSSL_DTLS13`), and without `NO_WC_SHE_IMPORT_M123` or
+`WC_HSE_NO_ALLOC` auto-enables `WOLFSSL_S32K3_SHE` (unless an explicit
+non-SHE `WOLFSSL_S32K3_*` gate is set). Defining `WOLFSSL_S32K3_SHE` is
+additive (it does not disable TRNG, SHA, AES, CMAC, ECC, or RSA auto-enable)
+and forces `WOLFSSL_SHE_EXTENDED`, `WOLF_PRIVATE_KEY_ID`, and (when
+`WC_USE_DEVID` is defined without `WC_TEST_SHE_LOADKEY_ID`)
+`NO_WC_SHE_LOADKEY_TEST`. Whenever `WOLFSSL_S32K3_SHE` is enabled (explicitly
+or auto-enabled via `WOLFSSL_SHE`), `WC_HSE_CATALOG_SHE` is also defined to
+select the SHE-first key-catalog layout (5 NVM SHE groups, 1 RAM SHE group)
+unless `WC_HSE_NO_CATALOG_SHE` is defined to opt out of catalog group shifting.
+`HSE_SPT_SHE` must be present in the HSE interface headers for `hse_she.c` and
+`WC_S32_CRYPTOCB_SHE` to compile (explicit `WOLFSSL_S32K3_SHE` fails with
+`#error` when `HSE_SPT_SHE` is absent, while auto-enabled SHE silently undefs
+`WC_S32_CRYPTOCB_SHE`); `s32k3_she_source_cb.c` has no HSE header
+dependency. To select the SHE-first key-catalog layout without enabling
+`WOLFSSL_S32K3_SHE`, define `WC_HSE_CATALOG_SHE` directly.
+
+```c
+/* Target (S32K3): fetch UID and load NVM group 1, slot 0 (KEY_11) using
+ * M1-M3 and expected M4/M5 produced off-device by s32k3_she_source_cryptocb. */
+byte id[WC_HSE_ID_MIN_LEN] = {
+    WC_HSE_KEY_CATALOG_ID_NVM, 1, 0, 0, 0, 0, 0
+};
+byte challenge[16] = { 0 }; /* fill with 16-byte random challenge */
+byte uid[WC_SHE_UID_SZ];
+byte m1[WC_SHE_M1_SZ], m2[WC_SHE_M2_SZ], m3[WC_SHE_M3_SZ];
+byte m4[WC_SHE_M4_SZ], m5[WC_SHE_M5_SZ];
+byte expM4[WC_SHE_M4_SZ], expM5[WC_SHE_M5_SZ];
+wc_SHE she;
+int ret;
+
+ret = wc_SHE_Init_Id(&she, id, (int)sizeof(id), NULL, WOLFSSL_S32_DEVID);
+if (ret == 0) {
+    ret = wc_SHE_GetUID(&she, uid, sizeof(uid), challenge);
+    wc_SHE_Free(&she);
+}
+
+/* Populate m1..m3 and expM4/expM5 from s32k3_she_source_cryptocb, then
+ * load into HSE with separate output buffers (never alias m4/m5 to expM4/5): */
+if (ret == 0) {
+    ret = wc_SHE_LoadKey_Verify_Id(id, (int)sizeof(id), NULL, WOLFSSL_S32_DEVID,
+                                   m1, sizeof(m1), m2, sizeof(m2),
+                                   m3, sizeof(m3),
+                                   m4, sizeof(m4), m5, sizeof(m5),
+                                   expM4, sizeof(expM4), expM5, sizeof(expM5));
+}
+```
+
+- **Key ID (`id[]`) layout and fallback:** `wc_S32K3_CryptoCb_SHE` requires
+  `wc_SHE_Init_Id()` with `idLen == WC_HSE_ID_MIN_LEN` (7) bytes (matching
+  AES/CMAC/ECC/RSA); contexts with any other `idLen` (including id-less
+  contexts) return `CRYPTOCB_UNAVAILABLE` (falling back to wolfCrypt software
+  SHE for M1-M5; `WC_SHE_GET_UID` has no software fallback unless
+  `WC_SHE_SW_DEFAULT` is defined). The callback reads `id[WC_HSE_ID_CATALOG]`
+  (`NVM` groups 0-4, using group 0 slot `WC_S32K3_SHE_BOOT_MAC_SLOT` (`0xFF`)
+  for `BOOT_MAC` `0x03`, or `RAM` groups 0-4 slot 0 -> `RAM_KEY` `0x0E` where
+  `id[WC_HSE_ID_GROUP]` carries the auth key's `sheGroupIndex` `0..4`),
+  `id[WC_HSE_ID_GROUP]`, `id[WC_HSE_ID_SLOT]`, and `id[WC_HSE_ID_MU]`;
+  key-flag and control bytes are ignored. (Subsequent AES/CMAC operations on
+  `RAM_KEY` always use `id[] = {RAM, 0, 0}`.)
+- **6-bit NXP FID flags, `targetKeyId`, and `authKeyId`:** On HSE-bound
+  (`WOLFSSL_S32_DEVID` with 7-byte `id[]`) and source-callback
+  (`WOLFSSL_S32K3_SW_GEN_DEVID`) contexts, the `flags` argument to
+  `wc_SHE_GenerateM1M2M3()` is interpreted as NXP's 6-bit FID (`0..0x3F`, built
+  with `WC_HSE_SHE_FLAG_*` from `s32k3_she_source_cb.h`, where `WRITE_PROTECT`
+  is bit 5 and `VERIFY_ONLY` is bit 0). **Do not** pass core wolfCrypt 4-bit
+  `WC_SHE_FLAG_*` constants (where `WRITE_PROTECT` is bit 0) to HSE-bound or
+  source-callback contexts. Both `authKeyId` and non-zero `targetKeyId` are
+  decoded from canonical `WC_S32K3_SHE_*_ID` (`MASTER_ECU_KEY`,
+  `BOOT_MAC_KEY`, `BOOT_MAC`, `KEY_1..10`, `RAM_KEY`, `KEY_11..50`) and
+  validated against NXP `hse_srv_she_cmds.h` / HIS SHE authorization rules:
+  `MASTER_ECU_KEY` requires `MASTER_ECU_KEY`; `BOOT_MAC_KEY`/`BOOT_MAC`
+  require `MASTER_ECU_KEY` or `BOOT_MAC_KEY`; `KEY_1..KEY_50` require
+  `MASTER_ECU_KEY` or self-auth; `RAM_KEY` requires `SECRET_KEY` (group 0) or
+  any user key `KEY_1..KEY_50` (using the auth key's group `0..4` for KDF
+  constants and `sheGroupIndex`). On `WOLFSSL_S32_DEVID`, a non-zero
+  `targetKeyId` must match `id[]`'s decoded slot and group (for `RAM_KEY`,
+  `authKeyId`'s group must match `id[WC_HSE_ID_GROUP]`; `BAD_FUNC_ARG` on
+  mismatch; pass `targetKeyId == 0` to derive from `id[]`). M2P header and
+  group KDF overrides are scoped to each call and restored before returning.
+- **M4/M5 loading, GetUID, and unsupported ops:** On HSE-bound contexts,
+  `wc_SHE_GenerateM4M5()` ignores its `uid`, `authKeyId`, `targetKeyId`,
+  `newKey`, and `counter` arguments, commits the imported M1-M3 into HSE via
+  `wc_HSE_SheLoadKey_ex()`, and returns HSE's M4/M5 proof
+  (use `wc_SHE_LoadKey_Verify_Id()` as the normal entry point). It requires
+  `wc_SHE_ImportM1M2M3()` first (`BAD_STATE_E` otherwise) and validates both
+  `id[]`'s slot and that the imported M1 target key ID matches `id[]` (and
+  that non-zero `RAM_KEY` `id[GROUP]` pairs with a `KEY_1..50` authID;
+  `BAD_FUNC_ARG` on mismatch).
+  `WC_SHE_GET_UID` requires an `id[]`-bound context and `ctx` pointing to **16
+  readable bytes** (returns `BAD_FUNC_ARG` if `ctx == NULL`) and calls
+  `wc_HSE_SheGetId_alloc_ex()`; the HSE `SREG` and `MAC` outputs are discarded,
+  so the returned 15-byte UID is unauthenticated (use direct
+  `wc_HSE_SheGetId*()` if you need to verify the CMAC over
+  `challenge || uid || sreg`). HSE timeouts map to `WC_TIMEOUT_E` with channel
+  quarantine. `WC_SHE_GET_COUNTER` and `WC_SHE_EXPORT_KEY` return
+  `CRYPTOCB_UNAVAILABLE`.
+- **Off-device source callback (`s32k3_she_source_cb.c` /
+  `s32k3_she_source_cb.h`):** Register `s32k3_she_source_cryptocb` at
+  `WOLFSSL_S32K3_SW_GEN_DEVID` (default `WOLFSSL_S32_DEVID + 1`, or `10` on
+  non-S32K3 hosts; `#error` checked in `s32k3_she_source_cb.c` against HSE
+  devIds) to generate M1-M5 in pure software using explicit non-zero
+  `WC_S32K3_SHE_*_ID` identifiers and `WC_HSE_SHE_FLAG_*` 6-bit FID helpers
+  (both defined in `s32k3_she_source_cb.h` with zero HSE/BSP header
+  dependencies). Helper `s32k3_she_source_slot_to_keyid(grp, slt)` maps NVM
+  `(group, slot)` (including `(0, WC_S32K3_SHE_BOOT_MAC_SLOT)` -> `BOOT_MAC`)
+  to the 4-bit SHE protocol key ID (`0x04..0x0D`, `0x03` for `BOOT_MAC`),
+  which pairs with `s32k3_she_source_set_group_kdf(she, grp)` for groups 1..4
+  (on `s32k3_she_source_cryptocb`, bare 4-bit IDs preserve the caller's
+  `s32k3_she_source_set_group_kdf()` state, while extended `KEY_11..KEY_50`
+  IDs or `RAM_KEY` with an extended `authKeyId` automatically scope and restore
+  group KDF constants per call; M2P headers are always scoped and restored, and
+  M4P headers are computed dynamically from each call's `counter`). On
+  non-S32K3 hosts (where `hse_settings.h` is not included), define
+  `WOLFSSL_SHE`, `WOLFSSL_S32K3_SHE`, `WOLFSSL_SHE_EXTENDED`, and
+  `WOLF_CRYPTO_CB` manually.
+- **Direct SHE HAL and zero-copy `_native` APIs (`WC_HSE_PUBLIC`):**
+  `wc_HSE_SheGetId`, `wc_HSE_SheGetId_ex`, `wc_HSE_SheGetId_alloc`,
+  `wc_HSE_SheGetId_alloc_ex`, `wc_HSE_SheGetId_native`,
+  `wc_HSE_SheGetId_native_ex` (`challenge[16]`, `uid[15]`, `sreg[1]`,
+  `mac[16]`), and `wc_HSE_SheLoadKey`, `wc_HSE_SheLoadKey_ex`,
+  `wc_HSE_SheLoadKey_alloc`, `wc_HSE_SheLoadKey_alloc_ex`,
+  `wc_HSE_SheLoadKey_native`, `wc_HSE_SheLoadKey_native_ex`
+  (`sheGroupIndex` in `0..4`, `m1[16]`, `m2[32]`, `m3[16]`, `m4[32]`,
+  `m5[16]`). The `*_ex` variants run on a caller-owned
+  `(muInstance, requestedCh)` acquired via `wc_MU_AcquireChannel()` and take a
+  `heap` hint (which must remain valid until the channel is reclaimed after a
+  timeout); the non-`_ex` wrappers call `wc_HSE_Init()`, acquire and release a
+  channel on `WC_HSE_MU_DEFAULT`, and return `WC_HSE_SRV_RSP_*` or
+  `(uint32_t)wc_MU_AcquireChannel()` error (`WC_HW_E`/`BAD_MUTEX_E`). `_ex`
+  dispatches to `_native_ex` when `WC_HSE_ZERO_COPY_ENABLED &&
+  !WC_HSE_STRICT_CACHE_ALIGN` and every buffer passes `wc_HSE_CanDma()`,
+  otherwise bounces through `_alloc_ex`. Under `WC_HSE_STRICT_CACHE_ALIGN`,
+  `_native*` always returns `WC_HSE_SRV_RSP_INVALID_PARAM` (1-16 B SHE buffers
+  are smaller than a 32 B cache line). On `WC_HSE_SRV_RSP_TIMEOUT`, zero-copy
+  `_native*` caller buffers remain owned by HSE until channel reclaim.
+  `WOLFSSL_S32K3_SHE` is rejected with `#error` under `WC_HSE_NO_ALLOC`.
+
 #### CryptoCB devId map
 
 - `WOLFSSL_S32_DEVID` (default: `9`): Umbrella HSE callback (dispatches RNG/SEED
   to `WC_DEFAULT_RNG_DEVID`, SHA-256 to `WC_DEFAULT_SHA_DEVID`, AES
-  CBC/ECB/GCM/SetKey, AES-CMAC, and PK ECC/ECDSA/ECDH/RSA + ExportKey using
+  CBC/ECB/GCM/SetKey, AES-CMAC, PK ECC/ECDSA/ECDH/RSA + ExportKey, and SHE using
   per-object `id[3]` MU)
+- `WOLFSSL_S32K3_SW_GEN_DEVID` (default: `10`): Optional pure-SW
+  `s32k3_she_source_cryptocb` (default `WOLFSSL_S32_DEVID + 1`)
 - `WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0` (default: `11`): HSE DRG.3 on MU0
 - `WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1` (default: `12`): HSE DRG.3 on MU1
 - `WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0` (default: `13`): HSE DRG.4 on MU0
@@ -1702,7 +1871,11 @@ wc_RsaPrivateKeyDecode(der, &idx, &key, derSz); /* imports into NVM slot 0 */
 
 All devId macros are `#ifndef`-guarded in `hse_settings.h`. `WOLFSSL_S32_DEVID`
 must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
-`WOLFSSL_S32K3_DEVID_SHA_*` value.
+`WOLFSSL_S32K3_DEVID_SHA_*` value. When compiling the optional
+`s32k3_she_source_cb.c`, `WOLFSSL_S32K3_SW_GEN_DEVID` (default
+`WOLFSSL_S32_DEVID + 1`) must also not collide with any HSE devId —
+override `WOLFSSL_S32K3_SW_GEN_DEVID` if you set `WOLFSSL_S32_DEVID` adjacent
+to a child devId (e.g. `10`).
 
 ### Configuration macros
 
@@ -1727,26 +1900,26 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
   chunk (`>= 64`; rounded down to a multiple of 64)
 - `WOLFSSL_S32K3_TRNG` (default: auto): Enable HSE TRNG/SEED offload
   (auto-enabled unless `WC_NO_RNG` or another explicit `WOLFSSL_S32K3_*` gate is
-  defined; defining alone disables SHA, AES, CMAC, ECC, and RSA offload)
+  defined; defining alone disables SHA, AES, CMAC, ECC, RSA, and SHE offload)
 - `WOLFSSL_S32K3_SHA` (default: auto): Enable HSE SHA-256 offload (auto-enabled
   unless `NO_SHA256`, `WC_HSE_NO_ALLOC`, or another explicit `WOLFSSL_S32K3_*`
-  gate is defined; defining alone disables TRNG, AES, CMAC, ECC, and RSA
+  gate is defined; defining alone disables TRNG, AES, CMAC, ECC, RSA, and SHE
   offload)
 - `WOLFSSL_S32K3_AES` (default: auto): Enable HSE AES-128/256 CBC/ECB/GCM
   offload (auto-enabled unless `NO_AES`, `WOLFSSL_NO_AES_KEY_SET_CHECK`,
   MT+cache `WC_HSE_NO_ALLOC`, or another explicit `WOLFSSL_S32K3_*` gate is
-  defined; defining alone disables TRNG, SHA, CMAC, ECC, and RSA offload)
+  defined; defining alone disables TRNG, SHA, CMAC, ECC, RSA, and SHE offload)
 - `WOLFSSL_S32K3_CMAC` (default: auto): Enable HSE AES-CMAC offload
   (auto-enabled when `WOLFSSL_CMAC` or `HAVE_CMAC_KDF` is in `user_settings.h`
   and none of `NO_AES`, `WC_HSE_NO_ALLOC`, or `WOLFSSL_NO_AES_KEY_SET_CHECK` is
   set, unless another explicit `WOLFSSL_S32K3_*` gate is defined; also define
   `WOLFSSL_AES_DIRECT` for software fallback and `wc_AesCmacGenerate_ex()` /
-  `wc_AesCmacVerify_ex()`; defining alone disables TRNG, SHA, AES, ECC, and RSA
-  offload)
+  `wc_AesCmacVerify_ex()`; defining alone disables TRNG, SHA, AES, ECC, RSA, and
+  SHE offload)
 - `WOLFSSL_S32K3_ECC` (default: auto): Enable HSE P-256/P-521 ECC/ECDSA offload
   (auto-enabled when `HAVE_ECC` is set and none of `WC_HSE_NO_ALLOC`,
   `NO_ECC_DHE`, `WOLF_CRYPTO_CB_ONLY_ECC`, or another explicit `WOLFSSL_S32K3_*`
-  gate is defined; defining alone disables TRNG, SHA, AES, CMAC, and RSA
+  gate is defined; defining alone disables TRNG, SHA, AES, CMAC, RSA, and SHE
   offload; ignored/undefined without `HAVE_ECC`; `#error` with
   `WC_HSE_NO_ALLOC`, `NO_ECC_DHE`, or `WOLF_CRYPTO_CB_ONLY_ECC`)
 - `WOLFSSL_S32K3_DO_NOT_USE_ECDSA_SIGN` / `_VERIFY` (default: off): Opt out of
@@ -1768,7 +1941,7 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
   offload (auto-enabled unless `NO_RSA`, `WC_HSE_NO_ALLOC`,
   `WOLF_CRYPTO_CB_ONLY_RSA`, `WOLFSSL_NO_RSA_SW`, or another explicit
   `WOLFSSL_S32K3_*` gate is defined; defining alone disables TRNG, SHA, AES,
-  CMAC, and ECC offload; ignored/undefined with `NO_RSA`; `#error` with
+  CMAC, ECC, and SHE offload; ignored/undefined with `NO_RSA`; `#error` with
   `WC_HSE_NO_ALLOC`, `WOLF_CRYPTO_CB_ONLY_RSA`, or `WOLFSSL_NO_RSA_SW`)
 - `WOLFSSL_S32K3_DO_NOT_USE_RSA_SIGN` / `_VERIFY` (default: off): Opt out of HSE
   RSA private-op or public-op CryptoCB offload (`DO_NOT_USE_RSA_SIGN` auto-set
@@ -1785,21 +1958,49 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
   `WC_HSE_RNG_RETRY_MAX` for up to `RETRIES * WC_HSE_RNG_RETRY_MAX` HSE
   attempts) and bare-metal spin iterations between HSE-native RSA keypair
   generation retries (`XYIELD()` is called once per retry when defined)
+- `WOLFSSL_S32K3_SHE` (default: auto): Enable HSE SHE (`SHE_LOAD_KEY`,
+  `SHE_GET_ID`, extended groups 0-4; additive — does not disable
+  TRNG/SHA/AES/CMAC/ECC/RSA; requires `WOLFSSL_SHE`, AES-CBC,
+  CMAC/`HAVE_CMAC_KDF`, AES-direct or deriving mode, `!NO_WC_SHE_IMPORT_M123`,
+  `!WC_HSE_NO_ALLOC`, and `HSE_SPT_SHE` in HSE headers; forces
+  `WOLFSSL_SHE_EXTENDED`, `WOLF_PRIVATE_KEY_ID`, `WC_HSE_CATALOG_SHE` unless
+  `WC_HSE_NO_CATALOG_SHE` is set, and `NO_WC_SHE_LOADKEY_TEST` when
+  `WC_USE_DEVID` is set without `WC_TEST_SHE_LOADKEY_ID`; explicit
+  `WOLFSSL_S32K3_SHE` fails with `#error` without `HSE_SPT_SHE`; `#error` with
+  `WC_HSE_NO_ALLOC`)
+- `WC_HSE_CATALOG_SHE` (default: auto (`WOLFSSL_S32K3_SHE`)): Select SHE-first
+  HSE key-catalog layout (5 NVM SHE groups, 1 RAM SHE group, shifted RAM/NVM
+  group offsets); auto-defined whenever `WOLFSSL_S32K3_SHE` is enabled unless
+  `WC_HSE_NO_CATALOG_SHE` is set
+- `WC_HSE_NO_CATALOG_SHE` (default: off): Opt out of automatic
+  `WC_HSE_CATALOG_SHE` group shifting when `WOLFSSL_S32K3_SHE` is enabled
+- `WC_S32K3_SHE_EXT_KDF_ENC_C` / `_MAC_C` (default: via `wc_s32k3_hse_ext.h`):
+  Optional opaque 4x16-byte KDF input constants (`CENC` / `CMAC`) for extended
+  SHE NVM groups 1–4 (`KEY_11`–`KEY_50`; `hal_nxp` / `nxp-mcuxpresso/ele_hseb`
+  `hse_srv_she_cmds.h`), supplied via umbrella drop-in `wc_s32k3_hse_ext.h`
+  (`WC_S32K3_HSE_EXT_HEADER`) or direct defines; without them, standard HIS-SHE
+  1.1 group 0 works out of the box and extended groups 1–4 fail closed with
+  `BAD_FUNC_ARG`
+- `WOLFSSL_S32K3_SW_GEN_DEVID` (default: `WOLFSSL_S32_DEVID + 1` (`10`)):
+  Default devId for optional pure-SW `s32k3_she_source_cryptocb` (`#error` if
+  colliding with HSE devIds)
 - `WC_HSE_CMAC_INPUT_MAX_SIZE` (default: `1792U`): Max bytes per HSE CMAC
   streaming update chunk (`>= 16`, multiple of 16)
 - `WC_HSE_FAST_CMAC_MAX_SIZE` (default: `255U`): Max message size for HSE Fast
   CMAC one-shot path (`1..255`)
 - `WC_HSE_CBC_CHUNK_SIZE` / `_ECB_` / `_AEAD_` (default: `1792U`): Max bytes per
   HSE AES chunk (`>= 16`, multiple of 16; also bounds CryptoCB GCM bounce AAD)
-- `WC_TEST_FORMAT_KEY_CATALOGS` (default: off): Enable `wc_HSE_TestNvmCatalog` /
-  `wc_HSE_TestRamCatalog`, `wc_HSE_FormatTestKeyCatalogs()`, and
+- `WC_TEST_FORMAT_KEY_CATALOGS` (default: off): Enable `NVM_Catalog` /
+  `RAM_Catalog` (`wc_HSE_TestNvmCatalog` / `wc_HSE_TestRamCatalog`),
+  `wc_HSE_FormatNvmKeyCatalog()` (`wc_HSE_FormatTestKeyCatalogs()`), and
   `WC_TEST_AES_*_ID` / `WC_TEST_CMAC_ID` / `WC_TEST_ECC_*_ID` /
-  `WC_TEST_RSA_*_ID` presets (`WC_TEST_RSA_PRIV_ID` / `PUB_ID` require
-  `USE_CERT_BUFFERS_2048` or `_4096` on NVM slot 0 / RAM slot 0; optional
-  `WC_TEST_RSA_KEYGEN_2048_ID` / `_4096_ID` reserve dedicated NVM slot 1 for
-  `wc_MakeRsaKey` tests without overwriting `WC_TEST_RSA_PRIV_ID`, while stock
-  `test.c` binds slot 0; `WC_HSE_TEST_CATALOG_COMPACT`, defaulted under
-  `FREERTOS`, omits `ECC_PUB`, P-521, `RSA_PUB`, and 4096-bit RSA presets)
+  `WC_TEST_ECDH_*_ID` / `WC_TEST_RSA_*_ID` presets (`WC_TEST_RSA_PRIV_ID` /
+  `PUB_ID` require `USE_CERT_BUFFERS_2048` or `_4096` on NVM slot 0 / RAM slot
+  0; optional `WC_TEST_RSA_KEYGEN_2048_ID` / `_4096_ID` reserve dedicated NVM
+  slot 1 for `wc_MakeRsaKey` tests without overwriting `WC_TEST_RSA_PRIV_ID`,
+  while stock `test.c` binds slot 0; `WC_HSE_TEST_CATALOG_COMPACT`, defaulted
+  under `FREERTOS`, trims `NVM_Catalog` / `RAM_Catalog` slots for smaller HSE
+  SRAM while keeping group/preset macros available for custom catalogs)
 - `WOLFSSL_S32K3_RNG_DIRECT` (default: off): Route `WC_ALGO_TYPE_RNG` directly
   to HSE
 - `WOLFSSL_S32K3_AUTO_REGISTER` (default: off): Register HSE during
@@ -1849,11 +2050,11 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
 - `WC_HSE_NO_ALLOC` (default: off): Compile out heap output bounce path (all RNG
   HAL and CryptoCB RNG/SEED APIs use static 64-byte per-(MU, channel)
   `WC_HSE_NC_ATTR` bounce slots; incompatible with `WOLFSSL_S32K3_SHA`,
-  `WOLFSSL_S32K3_CMAC`, `WOLFSSL_S32K3_ECC`, and `WOLFSSL_S32K3_RSA`, and with
-  `WOLFSSL_S32K3_AES` unless `WC_HSE_DISABLE_CACHE_MANAGEMENT` and
-  `WC_HSE_ZERO_COPY_ENABLED` are set; AES still allocates `devCtx` and small
-  `hseKeyInfo_t` bounce buffers); pair with `WC_HSE_ENABLE_SHARED_MEM` for
-  fully heap-free RNG/SEED operation
+  `WOLFSSL_S32K3_CMAC`, `WOLFSSL_S32K3_ECC`, `WOLFSSL_S32K3_RSA`, and
+  `WOLFSSL_S32K3_SHE`, and with `WOLFSSL_S32K3_AES` unless
+  `WC_HSE_DISABLE_CACHE_MANAGEMENT` and `WC_HSE_ZERO_COPY_ENABLED` are set; AES
+  still allocates `devCtx` and small `hseKeyInfo_t` bounce buffers); pair with
+  `WC_HSE_ENABLE_SHARED_MEM` for fully heap-free RNG/SEED operation
 - `WC_HSE_NO_DFLASH_WAIT` (default: off): Skip Flash `MCRS.DONE` wait before
   NVM-touching HSE services
 - `WC_HSE_FLASH_MCRS_ADDR` / `_DONE` (default: `IP_FLASH->MCRS` /
@@ -1903,19 +2104,20 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
 - `WC_S32K3_RTC_CLOCK_HZ` / `RTC0_INST` (default: `32000UL` / `0U`): RTC clock
   frequency (Hz) and peripheral instance
 
-> Note: `hse_port.h` also carries reserved forward-compatibility macros
-> (`WOLFSSL_S32K3_SHE`), and provides overridable default RAM/NVM slot macros:
+> Note: `hse_port.h` provides overridable default RAM/NVM slot macros:
 > `WC_HSE_RAM_AES_128_KEY_*`, `WC_HSE_RAM_AES_256_KEY_*`,
 > `WC_HSE_RAM_ECC_PAIR_P256_*` (`CATALOG`/`GROUP`/`SLOT`, default group
 > `1 + WC_HSE_RAM_SHE_GROUPS`), `WC_HSE_NVM_RSA_PAIR_2048_*` (NVM group
-> `0 + WC_HSE_NVM_SHE_GROUPS`), and (undefined under
-> `WC_HSE_TEST_CATALOG_COMPACT`) `WC_HSE_RAM_ECC_PUB_P256_*` (group `2 + SHE`),
+> `0 + WC_HSE_NVM_SHE_GROUPS`), `WC_HSE_RAM_ECC_PUB_P256_*` (group `2 + SHE`),
 > `WC_HSE_RAM_ECC_PAIR_P521_*` (group `3 + SHE`), `WC_HSE_RAM_ECC_PUB_P521_*`
 > (group `4 + SHE`), `WC_HSE_RAM_RSA_PUB_2048_*` (group `5 + SHE`),
 > `WC_HSE_RAM_RSA_PUB_4096_*` (group `6 + SHE`),
 > `WC_HSE_RAM_SHARED_SECRET_P256_GROUP` (group `7 + SHE`),
 > `WC_HSE_RAM_SHARED_SECRET_P521_GROUP` (group `8 + SHE`), and
-> `WC_HSE_NVM_RSA_PAIR_4096_*` (NVM group `1 + WC_HSE_NVM_SHE_GROUPS`).
+> `WC_HSE_NVM_RSA_PAIR_4096_*` (NVM group `1 + WC_HSE_NVM_SHE_GROUPS`;
+> legacy `WC_HSE_RAM_RSA_PAIR_{2048,4096}_{CATALOG,SLOT}` aliases also point
+> to NVM). Under `WC_HSE_TEST_CATALOG_COMPACT`, `NVM_Catalog`/`RAM_Catalog`
+> omit the extra `ECC_PUB`, P-521, `RSA_PUB`, and 4096-bit RSA groups.
 > Overrides must match the catalogs passed to `wc_HSE_FormatKeyCatalogs*()`;
 > note that the `WC_TEST_*_ID` presets in `hse_settings.h` use fixed default
 > test-catalog group indices and do not track custom `WC_HSE_*` slot overrides.
@@ -2015,10 +2217,13 @@ channel-saturation test counters under `WC_HSE_PUBLIC`.
   (or `WOLFSSL_S32K3_HSE_PUBLIC`) is defined. Publicly exported symbols by
   default are `wc_S32_CryptoCb`, `wc_S32K3_CryptoCb_RegisterDevice`,
   `wc_S32K3_CryptoCb_UnRegisterDevice`, the MU IRQ handlers (unless
-  `WC_HSE_DISABLE_IRQ`), and the optional UART/RTC helpers when
+  `WC_HSE_DISABLE_IRQ`), the optional UART/RTC helpers when
   `WOLFSSL_S32K3_PRINTF` (`wc_s32k3_printf`, `wc_s32k3_printf_init`) or
   `WOLFSSL_S32K3_RTC` (`wc_s32k3_current_time`, `wc_s32k3_time`,
-  `wc_s32k3_rtc_get_counter`, `current_time`) is enabled.
+  `wc_s32k3_rtc_get_counter`, `current_time`) is enabled, and the optional
+  pure-SW SHE source-side helpers (`s32k3_she_source_cryptocb`,
+  `s32k3_she_source_set_group_kdf`, `s32k3_she_source_slot_to_keyid`) when
+  `s32k3_she_source_cb.c` is compiled.
 
 ## Support
 

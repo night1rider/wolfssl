@@ -437,6 +437,48 @@ enum WcHashAllocHse {
     #endif
 #endif /* !NO_RSA && WOLFSSL_S32K3_RSA */
 
+/* SHE (Secure Hardware Extension) CryptoCB entry point.
+ * Requires info->algo_type == WC_ALGO_TYPE_SHE and wc_SHE_Init_Id() with
+ * idLen == WC_HSE_ID_MIN_LEN (7) bytes: id[CATALOG] (NVM groups 0-4, with
+ * group 0 slot WC_S32K3_SHE_BOOT_MAC_SLOT for BOOT_MAC, or RAM group 0-4
+ * slot 0 = RAM_KEY where id[GROUP] selects auth-key sheGroupIndex),
+ * id[GROUP], id[SLOT], id[MU]; contexts without a 7-byte id return
+ * CRYPTOCB_UNAVAILABLE (SW fallback for M1-M5; GET_UID has no SW fallback
+ * unless WC_SHE_SW_DEFAULT is defined).
+ * - GENERATE_M1M2M3: derives target key ID from id[]; non-zero targetKeyId
+ *   and authKeyId are decoded from canonical WC_S32K3_SHE_*_ID and validated
+ *   against NXP HSE SHE_LOAD_KEY rules (target must match id[]; for RAM_KEY,
+ *   authKeyId's group must match id[GROUP]). flags is NXP's 6-bit FID
+ *   (WC_HSE_SHE_FLAG_*, NOT core 4-bit WC_SHE_FLAG_*). M2P header and group
+ *   KDF overrides are scoped to the call and restored.
+ * - GENERATE_M4M5: validates id[] slot against imported M1 target key ID
+ *   (and RAM_KEY non-zero group against KEY_1..50 authID; BAD_FUNC_ARG on
+ *   mismatch) and requires wc_SHE_ImportM1M2M3() first (else BAD_STATE_E).
+ *   Ignores uid/authKeyId/targetKeyId/newKey/counter, commits the imported
+ *   M1-M3 into HSE via quarantined SHE_LOAD_KEY, and returns HSE's M4/M5
+ *   proof (prefer wc_SHE_LoadKey_Verify_Id()).
+ * - GET_UID: requires an id-bound context and ctx pointing to a 16-byte
+ *   challenge (BAD_FUNC_ARG if NULL); returns unauthenticated 15-byte UID
+ *   (SREG and MAC discarded).
+ * Returns 0, BAD_FUNC_ARG, BAD_STATE_E, WC_HW_E, WC_TIMEOUT_E, BAD_MUTEX_E,
+ * CRYPTOCB_UNAVAILABLE (GET_COUNTER, EXPORT_KEY, or non-7-byte id contexts),
+ * or software wc_SHE_GenerateM1M2M3() errors (e.g. MEMORY_E, AES/CMAC). */
+#if defined(WOLFSSL_SHE) && defined(WOLFSSL_S32K3_SHE) && defined(HSE_SPT_SHE)
+    #ifdef __cplusplus
+        }  /* extern "C" */
+    #endif
+    #include <wolfssl/wolfcrypt/wc_she.h>
+    #ifdef __cplusplus
+        extern "C" {
+    #endif
+    #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
+        WC_HSE_API int wc_S32K3_CryptoCb_SHE(wc_CryptoInfo* info);
+        #define WC_S32_CRYPTOCB_SHE wc_S32K3_CryptoCb_SHE
+    #endif
+#else
+    #undef WC_S32_CRYPTOCB_SHE
+#endif /* WOLFSSL_SHE && WOLFSSL_S32K3_SHE && HSE_SPT_SHE */
+
 #ifdef __cplusplus
 }
 #endif

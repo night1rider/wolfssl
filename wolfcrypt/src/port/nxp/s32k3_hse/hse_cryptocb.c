@@ -164,6 +164,13 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
                 "Crypto CB PK (%d)\r\n", infoArg->pk.type);
             return WC_S32_CRYPTOCB_PK(infoArg);
 #endif
+#ifdef WC_S32_CRYPTOCB_SHE
+        case WC_ALGO_TYPE_SHE:
+            WOLFSSL_S32K3_DEBUG_PRINTF(
+                "Crypto CB SHE (%d)\r\n", infoArg->she.type);
+            ret = WC_S32_CRYPTOCB_SHE(infoArg);
+            break;
+#endif
 #ifdef WC_S32_CRYPTOCB_SETKEY
         case WC_ALGO_TYPE_SETKEY:
             WOLFSSL_S32K3_DEBUG_PRINTF(
