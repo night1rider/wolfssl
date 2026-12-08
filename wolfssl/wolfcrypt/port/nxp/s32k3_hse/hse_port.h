@@ -133,7 +133,7 @@ struct wc_HSE_Context {
                                   * freed by wc_hse_context_free_ext(). */
     uint32_t hseInternalContextSize; /* Byte length of hseInternalContext */
     int hseStreamWait;        /* 1 = wait for free stream, 0 = return error */
-    uint8_t hseContextValid;  /* 1 = hseInternalContext holds exported state */
+    uint8_t hseContextValid;  /* 0=none, 1=exported state, 2=CMAC failed */
 };
 typedef struct wc_HSE_Context wc_HSE_Context_t;
 
@@ -487,6 +487,9 @@ typedef enum {
 #if defined(WOLFSSL_S32K3_SHA) && !defined(HSE_SPT_STREAM_CTX_IMPORT_EXPORT)
     #error "WOLFSSL_S32K3_SHA requires HSE_SPT_STREAM_CTX_IMPORT_EXPORT"
 #endif
+#if defined(WOLFSSL_S32K3_CMAC) && !defined(HSE_SPT_STREAM_CTX_IMPORT_EXPORT)
+    #error "WOLFSSL_S32K3_CMAC requires HSE_SPT_STREAM_CTX_IMPORT_EXPORT"
+#endif
 #define WC_HSE_SRV_ID_EXPORT_KEY               HSE_SRV_ID_EXPORT_KEY
 #define WC_HSE_SRV_ID_KEY_GENERATE             HSE_SRV_ID_KEY_GENERATE
 #define WC_HSE_SRV_ID_GET_KEY_INFO             HSE_SRV_ID_GET_KEY_INFO
@@ -584,6 +587,15 @@ typedef enum {
     #define WC_HSE_EXPORT_STREAMING_CONTEXT    HSE_EXPORT_STREAMING_CONTEXT
 #endif
 #define WC_HSE_SGT_OPTION_NONE             HSE_SGT_OPTION_NONE
+#ifdef HSE_SPT_SGT_OPTION
+    #define WC_HSE_SGT_OPTION_INPUT        HSE_SGT_OPTION_INPUT
+    #define WC_HSE_SGT_FINAL_CHUNK_BIT_MASK HSE_SGT_FINAL_CHUNK_BIT_MASK
+#endif
+
+#define WC_HSE_MAC_ALGO_CMAC               HSE_MAC_ALGO_CMAC
+#define WC_HSE_AUTH_DIR_GENERATE           HSE_AUTH_DIR_GENERATE
+#define WC_HSE_AUTH_DIR_VERIFY             HSE_AUTH_DIR_VERIFY
+#define WC_HSE_CMAC_TAG_SIZE               16U
 
 /* Key catalog & 7-byte id[] layout for wolfCrypt key objects:
  *   [0] CATALOG [1] GROUP [2] SLOT [3] MU [4..5] FLAGS(LE) [6] CTRL policy
@@ -692,6 +704,13 @@ typedef hseAeadSrv_t                     wc_hseAeadSrv_t;
     #error "WOLFSSL_S32K3_AES requires HSE_SPT_AEAD"
 #endif
 typedef hseImportKeySrv_t                wc_hseImportKeySrv_t;
+typedef hseMacSrv_t                      wc_hseMacSrv_t;
+#ifdef HSE_SPT_FAST_CMAC
+typedef hseFastCMACSrv_t                 wc_hseFastCMACSrv_t;
+#endif
+#ifdef HSE_SPT_SGT_OPTION
+typedef hseScatterList_t                 wc_hseScatterList_t;
+#endif
 
 /* =============================================================================
  *  CORE HSE & MU FUNCTIONS
@@ -1154,7 +1173,7 @@ WC_HSE_API uint32_t wc_HSE_Hash_OnePass_native(const uint8_t *pInput,
 #endif
 #endif /* WOLFSSL_S32K3_SHA && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
 
-#if defined(WOLFSSL_S32K3_SHA) && \
+#if (defined(WOLFSSL_S32K3_SHA) || defined(WOLFSSL_S32K3_CMAC)) && \
     (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
 /* Export/import HSE streaming state (WC_MAX_STREAMING_CONTEXT_SIZE B). _native
  * rejects under WC_HSE_STRICT_CACHE_ALIGN; on timeout _native callers own the
@@ -1192,12 +1211,12 @@ WC_HSE_API uint32_t wc_HSE_ImportStreamContext_native_ex(
     uint8_t muInstance, int8_t requestedCh, uint8_t streamId,
     const uint8_t *pStreamContext, void* heap);
 #endif
-#endif /* WOLFSSL_S32K3_SHA && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
+#endif /* (SHA || CMAC) && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
 
 /* =============================================================================
  *  Key Management & SYMMETRIC (AES-CBC / ECB / GCM / AEAD) HAL
  * ===========================================================================*/
-#if defined(WOLFSSL_S32K3_AES) && \
+#if (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)) && \
     (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
 /* Erase a key slot or query its bit length. _ex takes a caller-owned
  * (muInstance, requestedCh) and heap hint; default wrappers acquire on MU0
@@ -1249,7 +1268,10 @@ WC_HSE_API uint32_t wc_HSE_ImportAesKey_native(wc_HSE_Context_t* hseCtx,
                                                uint32_t keyLen,
                                                uint16_t keyFlags);
 #endif
+#endif /* (AES || CMAC) && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
 
+#if defined(WOLFSSL_S32K3_AES) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
 /* AES-CBC/ECB HAL: inputLen > 0 multiple of 16; *pOutputLen is in capacity
  * (>= inputLen) and set to inputLen on OK. Returns OK, INVALID_PARAM, TIMEOUT,
  * HSE srv rsp (KEY_EMPTY/NOT_ALLOWED), or wrapper GENERAL_ERROR/acqRet. */
@@ -1629,6 +1651,190 @@ WC_HSE_API uint32_t wc_HSE_AEAD_Finish_native(uint8_t streamId,
                                               uint32_t tagLen);
 #endif /* WC_HSE_ZERO_COPY_ENABLED */
 #endif /* WOLFSSL_S32K3_AES && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
+
+/* =============================================================================
+ *  CMAC (Cipher-based Message Authentication Code) HAL
+ * ===========================================================================*/
+#if defined(WOLFSSL_S32K3_CMAC) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
+/* CMAC HAL (generate-only; keyLen reserved/ignored, derived from HSE slot).
+ * streamId MUST come from wc_HSE_AcquireStream() (< WC_HSE_STREAMS_PER_MU,
+ * shared with SHA-256). Returns OK, INVALID_PARAM, TIMEOUT, HSE rsp, or
+ * wrapper GENERAL_ERROR / (uint32_t)acqRet. */
+WC_HSE_API uint32_t wc_HSE_Cmac_Start_ex(wc_HSE_Context_t* hseCtx,
+                                         uint8_t muInstance, int8_t requestedCh,
+                                         uint8_t streamId, uint32_t keyLen,
+                                         void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Start(wc_HSE_Context_t* hseCtx,
+                                      uint8_t streamId, uint32_t keyLen);
+/* Update: inputLen > 0 multiple of 16 (<= WC_HSE_CMAC_INPUT_MAX_SIZE).
+ * Update_Ex absorbs pPrefix then pInput (sum > 0 mult of 16 <= MAX; NULL ok if
+ * len==0). On TIMEOUT, _native/SGT callers keep pInput & DMA pPrefix alive. */
+WC_HSE_API uint32_t wc_HSE_Cmac_Update_ex(uint8_t muInstance,
+                                          int8_t requestedCh, uint8_t streamId,
+                                          const uint8_t *pInput,
+                                          uint32_t inputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Update(uint8_t streamId, const uint8_t *pInput,
+                                       uint32_t inputLen);
+WC_HSE_API uint32_t wc_HSE_Cmac_Update_Ex_ex(uint8_t muInstance,
+                                             int8_t requestedCh,
+                                             uint8_t streamId,
+                                             const uint8_t *pPrefix,
+                                             uint32_t prefixLen,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Update_Ex(uint8_t streamId,
+                                          const uint8_t *pPrefix,
+                                          uint32_t prefixLen,
+                                          const uint8_t *pInput,
+                                          uint32_t inputLen);
+/* Finish (inputLen>0) & OnePass (inputLen>=0; keyLen reserved): pTagLen in/out
+ * (8..16; NULL=16 on _alloc/dispatch). On TIMEOUT, _alloc parks bounce bufs;
+ * _native callers keep pInput/pTag/pTagLen alive until channel reclaim. */
+WC_HSE_API uint32_t wc_HSE_Cmac_Finish_ex(uint8_t muInstance,
+                                          int8_t requestedCh, uint8_t streamId,
+                                          const uint8_t *pInput,
+                                          uint32_t inputLen, uint8_t *pTag,
+                                          uint32_t *pTagLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Finish(uint8_t streamId, const uint8_t *pInput,
+                                       uint32_t inputLen, uint8_t *pTag,
+                                       uint32_t *pTagLen);
+WC_HSE_API uint32_t wc_HSE_Cmac_OnePass_ex(wc_HSE_Context_t* hseCtx,
+                                           uint8_t muInstance,
+                                           int8_t requestedCh,
+                                           const uint8_t *pInput,
+                                           uint32_t inputLen, uint8_t *pTag,
+                                           uint32_t *pTagLen, uint32_t keyLen,
+                                           void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_OnePass(wc_HSE_Context_t* hseCtx,
+                                        const uint8_t *pInput,
+                                        uint32_t inputLen, uint8_t *pTag,
+                                        uint32_t *pTagLen, uint32_t keyLen);
+#ifdef HSE_SPT_FAST_CMAC
+/* Fast CMAC (keyLen reserved): inputLen <= WC_HSE_FAST_CMAC_MAX_SIZE, pTagLen
+ * in/out ([WC_CMAC_TAG_MIN_SZ, 16]; NULL=16; <4 needs lowered HSE NVM attr).
+ * Same return & timeout ownership rules as Finish. */
+WC_HSE_API uint32_t wc_HSE_FastCmac_ex(wc_HSE_Context_t* hseCtx,
+                                       uint8_t muInstance, int8_t requestedCh,
+                                       const uint8_t *pInput, uint32_t inputLen,
+                                       uint8_t *pTag, uint32_t *pTagLen,
+                                       uint32_t keyLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_FastCmac(wc_HSE_Context_t* hseCtx,
+                                    const uint8_t *pInput, uint32_t inputLen,
+                                    uint8_t *pTag, uint32_t *pTagLen,
+                                    uint32_t keyLen);
+#endif
+/* Explicit bounce-buffer (_alloc) CMAC HAL variants (timeout-safe). */
+WC_HSE_API uint32_t wc_HSE_Cmac_Start_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                               uint8_t muInstance,
+                                               int8_t requestedCh,
+                                               uint8_t streamId,
+                                               uint32_t keyLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Start_alloc(wc_HSE_Context_t* hseCtx,
+                                            uint8_t streamId, uint32_t keyLen);
+WC_HSE_API uint32_t wc_HSE_Cmac_Update_alloc_ex(uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t streamId,
+                                                const uint8_t *pInput,
+                                                uint32_t inputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Update_alloc(uint8_t streamId,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen);
+WC_HSE_API uint32_t wc_HSE_Cmac_Finish_alloc_ex(uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t streamId,
+                                                const uint8_t *pInput,
+                                                uint32_t inputLen,
+                                                uint8_t *pTag,
+                                                uint32_t *pTagLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Finish_alloc(uint8_t streamId,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen, uint8_t *pTag,
+                                             uint32_t *pTagLen);
+WC_HSE_API uint32_t wc_HSE_Cmac_OnePass_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                                 uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pTag,
+                                                 uint32_t *pTagLen,
+                                                 uint32_t keyLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_OnePass_alloc(wc_HSE_Context_t* hseCtx,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen, uint8_t *pTag,
+                                              uint32_t *pTagLen,
+                                              uint32_t keyLen);
+#ifdef HSE_SPT_FAST_CMAC
+WC_HSE_API uint32_t wc_HSE_FastCmac_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                             uint8_t muInstance,
+                                             int8_t requestedCh,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen, uint8_t *pTag,
+                                             uint32_t *pTagLen, uint32_t keyLen,
+                                             void* heap);
+WC_HSE_API uint32_t wc_HSE_FastCmac_alloc(wc_HSE_Context_t* hseCtx,
+                                          const uint8_t *pInput,
+                                          uint32_t inputLen, uint8_t *pTag,
+                                          uint32_t *pTagLen, uint32_t keyLen);
+#endif
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+/* Explicit zero-copy (_native): DMA-reachable bufs; Finish/OnePass require
+ * non-NULL DMA-reachable pTagLen (FastCmac accepts NULL); Finish/OnePass/
+ * FastCmac fail under STRICT_CACHE_ALIGN. Keep bufs alive until reclaim. */
+WC_HSE_API uint32_t wc_HSE_Cmac_Start_native_ex(wc_HSE_Context_t* hseCtx,
+                                                uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                uint8_t streamId,
+                                                uint32_t keyLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Start_native(wc_HSE_Context_t* hseCtx,
+                                             uint8_t streamId, uint32_t keyLen);
+WC_HSE_API uint32_t wc_HSE_Cmac_Update_native_ex(uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 uint8_t streamId,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Update_native(uint8_t streamId,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen);
+WC_HSE_API uint32_t wc_HSE_Cmac_Finish_native_ex(uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 uint8_t streamId,
+                                                 const uint8_t *pInput,
+                                                 uint32_t inputLen,
+                                                 uint8_t *pTag,
+                                                 uint32_t *pTagLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_Finish_native(uint8_t streamId,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen, uint8_t *pTag,
+                                              uint32_t *pTagLen);
+WC_HSE_API uint32_t wc_HSE_Cmac_OnePass_native_ex(wc_HSE_Context_t* hseCtx,
+                                                  uint8_t muInstance,
+                                                  int8_t requestedCh,
+                                                  const uint8_t *pInput,
+                                                  uint32_t inputLen,
+                                                  uint8_t *pTag,
+                                                  uint32_t *pTagLen,
+                                                  uint32_t keyLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_Cmac_OnePass_native(wc_HSE_Context_t* hseCtx,
+                                               const uint8_t *pInput,
+                                               uint32_t inputLen, uint8_t *pTag,
+                                               uint32_t *pTagLen,
+                                               uint32_t keyLen);
+#ifdef HSE_SPT_FAST_CMAC
+WC_HSE_API uint32_t wc_HSE_FastCmac_native_ex(wc_HSE_Context_t* hseCtx,
+                                              uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              const uint8_t *pInput,
+                                              uint32_t inputLen, uint8_t *pTag,
+                                              uint32_t *pTagLen,
+                                              uint32_t keyLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_FastCmac_native(wc_HSE_Context_t* hseCtx,
+                                           const uint8_t *pInput,
+                                           uint32_t inputLen, uint8_t *pTag,
+                                           uint32_t *pTagLen, uint32_t keyLen);
+#endif
+#endif /* WC_HSE_ZERO_COPY_ENABLED */
+#endif /* WOLFSSL_S32K3_CMAC && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
 
 #ifdef __cplusplus
 }

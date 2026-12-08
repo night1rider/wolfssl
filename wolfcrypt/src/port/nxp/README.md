@@ -838,7 +838,7 @@ Verified on real silicon:
 This port provides the MU0/MU1 transport layer (with FIFO ticket-locked
 channel and stream pools, 32-byte D-cache-safe DMA bounce buffers, optional
 DMA-window validation, and D-flash interlocks) plus hardware RNG/SEED,
-SHA-256, and AES (CBC, ECB, GCM) offload:
+SHA-256, AES (CBC, ECB, GCM), and AES-CMAC offload:
 
 - **`WC_ALGO_TYPE_SEED` (default):** Seeds and reseeds wolfSSL's Hash-DRBG
   (`WC_RNG`) from HSE. `WC_DEFAULT_RNG_CLASS` defaults to `PTG.3`
@@ -868,6 +868,17 @@ SHA-256, and AES (CBC, ECB, GCM) offload:
   bound to pre-provisioned NVM/RAM slots (`WC_HSE_CTRL_SKIP_IMPORT`). Optional
   one-time catalog/MU provisioning helpers are provided in `hse_provision.c` /
   `hse_provision.h`.
+- **`WC_ALGO_TYPE_CMAC` (AES-CMAC, when `WOLFSSL_CMAC` or `HAVE_CMAC_KDF` is
+  enabled):** Offloads AES-128/192/256 streaming CMAC (with stream context
+  export/import), one-shot CMAC, and Fast CMAC (`HSE_SPT_FAST_CMAC`, for
+  messages up to `WC_HSE_FAST_CMAC_MAX_SIZE` bytes when `WOLFSSL_HASH_KEEP` is
+  enabled) via `WOLFSSL_S32K3_CMAC` (auto-enabled unless `NO_AES`,
+  `WC_HSE_NO_ALLOC`, or `WOLFSSL_NO_AES_KEY_SET_CHECK` is set; `WOLFSSL_CMAC`
+  or `HAVE_CMAC_KDF` must be defined in `user_settings.h`). Applies only to
+  `Cmac` objects initialized with `wc_InitCmac_Id()` and a 7-byte HSE key
+  `id[]`; plain `wc_InitCmac_ex()` runs in software (define
+  `WOLFSSL_AES_DIRECT` alongside `WOLFSSL_CMAC` for software fallback and
+  `wc_AesCmacGenerate_ex()` / `wc_AesCmacVerify_ex()`).
 - **Per-tuple runtime selection:** Registering the umbrella device also
   registers six RNG child devIds covering `{DRG3, DRG4, PTG3} x {MU0, MU1}`
   and two SHA child devIds covering `{MU0, MU1}`.
@@ -887,6 +898,7 @@ your embedded project alongside wolfCrypt core sources (compile both
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_rng_api.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_hash.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_aes.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_cmac.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_keys.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_cryptocb.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_util.c`
@@ -928,13 +940,22 @@ Defining `WOLFSSL_S32` and `WOLFSSL_S32K3` automatically sets:
 (`WOLFSSL_S32_DEVID`, unless `WC_NO_DEFAULT_DEVID` is defined). When no
 individual `WOLFSSL_S32K3_*` algorithm gate is defined explicitly, it also
 auto-enables `WOLFSSL_S32K3_TRNG` (unless `WC_NO_RNG` is defined),
-`WOLFSSL_S32K3_SHA` (unless `NO_SHA256` or `WC_HSE_NO_ALLOC` is defined), and
+`WOLFSSL_S32K3_SHA` (unless `NO_SHA256` or `WC_HSE_NO_ALLOC` is defined),
 `WOLFSSL_S32K3_AES` (unless `NO_AES` is defined, or `WC_HSE_NO_ALLOC` is set
-with multi-threaded D-cache management). Whenever `WOLFSSL_S32K3_SHA` is
+with multi-threaded D-cache management), and `WOLFSSL_S32K3_CMAC` (when
+`WOLFSSL_CMAC` or `HAVE_CMAC_KDF` is defined in `user_settings.h` and none of
+`NO_AES`, `WC_HSE_NO_ALLOC`, or `WOLFSSL_NO_AES_KEY_SET_CHECK` is defined).
+Whenever `WOLFSSL_S32K3_SHA` is
 active, `WOLF_CRYPTO_CB_COPY` and `WOLFSSL_NO_HASH_RAW` are also forced.
 Whenever `WOLFSSL_S32K3_AES` is active, `WOLF_CRYPTO_CB_SETKEY` and
 `WOLF_PRIVATE_KEY_ID` are forced (and `WOLFSSL_NO_AES_KEY_SET_CHECK` is
-rejected at compile time). Defining any individual algorithm gate clears
+rejected at compile time). Whenever `WOLFSSL_S32K3_CMAC` is active,
+`WOLF_PRIVATE_KEY_ID` is forced (and both `WC_HSE_NO_ALLOC` and
+`WOLFSSL_NO_AES_KEY_SET_CHECK` are rejected with `#error` at compile time;
+`WOLFSSL_CMAC` or `HAVE_CMAC_KDF` must be defined in `user_settings.h` before
+`settings.h` includes `hse_settings.h`; also define `WOLFSSL_AES_DIRECT` for
+software fallback and `wc_AesCmacGenerate_ex()` / `wc_AesCmacVerify_ex()`).
+Defining any individual algorithm gate clears
 `WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS` so only the explicitly named gate(s) are
 enabled. In addition, defining
 `WOLFSSL_S32K3_PRINTF` maps `XPRINTF` to `wc_s32k3_printf` whenever `XPRINTF`
@@ -1177,15 +1198,159 @@ wc_AesSetKey(&aes, NULL, 16, iv, AES_ENCRYPTION); /* CBC, ECB, or 1-shot GCM */
   via `WC_HSE_TEST_CATALOG_COMPACT`, defaulted under `FREERTOS`),
   `wc_HSE_FormatNvmKeyCatalog()` (aliased as `wc_HSE_FormatTestKeyCatalogs()`),
   and distinct `WC_TEST_AES_CBC_ID` (slot 0), `WC_TEST_AES_GCM_ID` (slot 1),
-  and `WC_TEST_AES_ECB_ID` (slot 2) presets. Call
+  `WC_TEST_AES_ECB_ID` (slot 2), and `WC_TEST_CMAC_ID` (slot 3) presets. Call
   `wc_HSE_MuInit(1)` (or `wc_HSE_MuInit_heap(1, heap)`) once on MU0 to
   persistently activate MU1 in NVM.
+
+#### CMAC offload usage and lifecycle
+
+CMAC offload (`WOLFSSL_S32K3_CMAC`, requiring `WOLFSSL_CMAC` or `HAVE_CMAC_KDF`
+in `user_settings.h`, `!NO_AES`, `!WC_HSE_NO_ALLOC`,
+`!WOLFSSL_NO_AES_KEY_SET_CHECK`, and `HSE_SPT_STREAM_CTX_IMPORT_EXPORT`; also
+define `WOLFSSL_AES_DIRECT` for software fallback and
+`wc_AesCmacGenerate_ex()` / `wc_AesCmacVerify_ex()`)
+activates only on `Cmac` objects created
+with `wc_InitCmac_Id()` and a 7-byte HSE key `id[]` (same `[0..6]` layout as
+AES; plain `wc_InitCmac_ex()` with `idLen == 0` runs in software):
+
+```c
+#include <wolfssl/wolfcrypt/cmac.h>
+#include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_cryptocb.h>
+/* Define WC_HSE_PUBLIC (or WOLFSSL_S32K3_HSE_PUBLIC) before settings.h to
+ * expose wc_HSE_IdSetFlags() and direct wc_s32k3_cmac_* helpers: */
+#include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_port.h>
+
+Cmac   cmac;
+byte   tag[WC_AES_BLOCK_SIZE];
+word32 tagSz = sizeof(tag); /* or truncated [WC_CMAC_TAG_MIN_SZ, 16] */
+int    ret;
+byte   id[WC_HSE_ID_MIN_LEN] = {
+    WC_HSE_KEY_CATALOG_ID_RAM, 0, 3, 0, 0, 0, WC_HSE_CTRL_IMPORT
+};
+wc_HSE_IdSetFlags(id, WC_HSE_KF_USAGE_SIGN | WC_HSE_KF_USAGE_VERIFY);
+ret = wc_InitCmac_Id(&cmac, key, 16, WC_CMAC_AES, NULL, id, sizeof(id),
+                     NULL, WOLFSSL_S32_DEVID);
+if (ret == 0) {
+    ret = wc_CmacUpdate(&cmac, msg, msgSz);
+}
+if (ret == 0) {
+    ret = wc_CmacFinal(&cmac, tag, &tagSz); /* frees devCtx, scrubs RAM slot */
+}
+else {
+    (void)wc_CmacFree(&cmac);
+}
+
+/* SKIP_IMPORT (pre-provisioned NVM/RAM slot; key pointer may be NULL): */
+id[WC_HSE_ID_CATALOG] = WC_HSE_KEY_CATALOG_ID_NVM;
+id[WC_HSE_ID_CTRL]    = WC_HSE_CTRL_SKIP_IMPORT;
+ret = wc_InitCmac_Id(&cmac, NULL, 16, WC_CMAC_AES, NULL, id, sizeof(id),
+                     NULL, WOLFSSL_S32_DEVID);
+if (ret == 0) {
+    ret = wc_CmacUpdate(&cmac, msg, msgSz);
+}
+if (ret == 0) {
+    ret = wc_CmacFinal(&cmac, tag, &tagSz); /* leaves NVM slot intact */
+}
+else {
+    (void)wc_CmacFree(&cmac);
+}
+```
+
+- **Upgrade note (auto-enable when `WOLFSSL_CMAC` or `HAVE_CMAC_KDF` is set):**
+  When `WOLFSSL_CMAC` or `HAVE_CMAC_KDF` is defined (and none of `NO_AES`,
+  `WC_HSE_NO_ALLOC`, or `WOLFSSL_NO_AES_KEY_SET_CHECK` is set),
+  `WOLFSSL_S32K3_CMAC` is auto-enabled alongside any other active algorithms.
+  Existing projects upgrading from AES-ECB-backed CMAC must: (1) add
+  `hse_cmac.c` (plus `hse_aes.c` and `hse_mu.c` for shared key helpers) to
+  their build, (2) pass `key == NULL` for `WC_HSE_CTRL_SKIP_IMPORT` (non-NULL
+  placeholder keys now return `BAD_FUNC_ARG`), and (3) include
+  `WC_HSE_KF_USAGE_SIGN` on CMAC key slots (ENCRYPT/DECRYPT-only ECB slots fail
+  closed with `WC_HW_E`). Alternatively, select an explicit `WOLFSSL_S32K3_*`
+  gate list (for example `#define WOLFSSL_S32K3_TRNG` or `WOLFSSL_S32K3_AES`)
+  to opt out of CMAC offload.
+- **`IMPORT` vs `SKIP_IMPORT` and key scrubbing:** Supports AES-128, AES-192,
+  and AES-256 keys (`BAD_FUNC_ARG` for other sizes); because HSE owns the key,
+  all three sizes work even when software `NO_AES_128`/`NO_AES_192`/
+  `NO_AES_256` disables a size. `WC_HSE_CTRL_IMPORT` requires
+  `WC_HSE_KEY_CATALOG_ID_RAM` and a non-NULL `key` (`BAD_FUNC_ARG` on NVM/ROM
+  to prevent overwriting provisioned slots); use distinct RAM slots for
+  concurrently live `IMPORT` `Cmac` objects so one context never overwrites or
+  erases another's key. `WC_HSE_CTRL_SKIP_IMPORT` requires
+  `key == NULL` (`BAD_FUNC_ARG` if a non-NULL placeholder key is passed, so
+  unregistered-device calls fail closed in `_InitCmac_common()` rather than
+  falling back to software with placeholder bytes) and an explicit `keySz`
+  (`16`, `24`, or `32`; the `(NULL, 0)` device-key init convention is not
+  supported), validating the slot bit length against `keySz * 8` via
+  `wc_HSE_GetKeyBitLen_ex()`. Do not call `wc_CMAC_Grow()` on an HSE-bound
+  `Cmac` when `WOLFSSL_HASH_KEEP` is enabled (the port uses `cmac->msg` as a
+  fixed `WC_HSE_FAST_CMAC_MAX_SIZE` buffer; mixing `wc_CMAC_Grow()` causes
+  subsequent updates to return `BAD_STATE_E` and poison the context until
+  `wc_CmacFree()`). Note that HSE CMAC
+  uses `WC_HSE_AUTH_DIR_GENERATE` for both tag generation and
+  `wc_AesCmacVerify_ex()` (constant-time tag comparison in wolfCrypt), so keys
+  used for CMAC verification must include `WC_HSE_KF_USAGE_SIGN`.
+  `cmac->aes.devCtx` stays bound
+  from init until `wc_CmacFree()` / `wc_s32k3_cmac_free()`, which performs a
+  best-effort erase of `IMPORT` RAM slots (and leaves `SKIP_IMPORT` slots
+  intact) and zeroizes any `WOLFSSL_HASH_KEEP` buffer before freeing. Always
+  pass an HSE-bound `Cmac` to `wc_CmacFree()` (or finalize via
+  `wc_CmacFinal()`) before re-initializing it with `wc_InitCmac_Id()` or
+  reusing it for keyed `wc_AesCmacGenerate_ex()` (since `_InitCmac_common()`
+  zeroes the `Cmac` struct before invoking the callback), and after a
+  `WC_TIMEOUT_E` from `wc_InitCmac_Id()` (the failed context stays bound and
+  poisoned so `wc_CmacFree()` still erases the RAM slot once reclaimed).
+  Finalize or free every HSE-backed `Cmac` before calling
+  `wc_S32K3_CryptoCb_UnRegisterDevice()` or `wolfCrypt_Cleanup()`, because
+  `devCtx` and `IMPORT` RAM slots are released through the CryptoCB free
+  callback. If a non-NULL `heap` hint is passed to `wc_InitCmac_Id()`, keep
+  that heap valid after any `WC_TIMEOUT_E` until the quarantined channel is
+  reclaimed by `wc_HSE_ReclaimAllAbandoned()` (or `UnRegisterDevice()`).
+- **One-shot, streaming, Fast CMAC, and heap usage:** Keyed one-shot
+  `wc_AesCmacGenerate_ex()` / `wc_AesCmacVerify_ex()` calls (`key != NULL` and
+  either `in != NULL` or `out != NULL`) supply no HSE key-slot `id[]` and pass
+  uninitialized `Cmac` storage, so `wc_S32K3_CryptoCb_Cmac()` declines them
+  with `CRYPTOCB_UNAVAILABLE` without inspecting `cmac` (running in software);
+  callers using HSE should use `wc_InitCmac_Id()` followed by
+  `wc_CmacUpdate()`/`wc_CmacFinal()` (or keyless
+  `wc_AesCmacGenerate_ex(..., key=NULL, keySz=0, ...)`; note that when
+  `in == NULL && inSz == 0`, upstream `cmac.c` returns from the CryptoCB Final
+  branch directly without calling `wc_CmacFree()`, so call `wc_CmacFree()`
+  afterwards or pass a non-NULL `in` pointer). Streaming acquires a
+  pooled HSE stream slot and MU channel only when HSE work is required
+  (buffer-only updates `<= 16` bytes avoid stream/channel acquisition and HSE
+  round-trips), chunks updates at `WC_HSE_CMAC_INPUT_MAX_SIZE` (default
+  `1792U`), bounces all payloads, stream contexts (`372` bytes), and tag
+  lengths through port-owned DMA buffers for timeout safety, and persists the
+  exported HSE stream context across calls. When both `WOLFSSL_HASH_KEEP` and
+  `HSE_SPT_FAST_CMAC` are enabled, messages whose cumulative length stays
+  `<= WC_HSE_FAST_CMAC_MAX_SIZE` (default `255U`) are buffered in a single
+  fixed-size `WC_HSE_FAST_CMAC_MAX_SIZE`-byte heap allocation (no `XREALLOC`)
+  without acquiring an HSE stream or channel, and dispatched via
+  `wc_HSE_FastCmac_alloc_ex()` at Final; crossing the limit drains `cmac->msg`
+  and the new input into streaming CMAC under a single Start/Export and
+  zeroizes/frees `cmac->msg`. Without `HSE_SPT_FAST_CMAC`, `WOLFSSL_HASH_KEEP`
+  buffering is bypassed and updates stream directly.
+- **Differences from software CMAC and fail-closed rule:** Truncated tags in
+  `[WC_CMAC_TAG_MIN_SZ, 16]` (such as 4- or 8-byte SecOC MACs) are supported by
+  generating a full 16-byte tag in HSE, copying `*outSz` bytes, and wiping the
+  temporary buffer. Empty (`0`-byte) and short (`<= 16`-byte) messages are
+  handled via HSE One-Pass (`wc_HSE_Cmac_OnePass_alloc_ex()`) or Fast CMAC
+  without starting a stream, matching software CMAC. Successful
+  `wc_CmacFinalNoFree()` clears `cmac->buffer`, `bufferSz`, and `totalSz` so
+  subsequent updates start a clean message under the same key. Any HSE,
+  stream/channel acquisition, or allocation failure during Update or Final
+  poisons the context so all subsequent `wc_CmacUpdate()` / `wc_CmacFinal()`
+  calls fail closed with `WC_HW_E` until freed and re-initialized. Calling
+  `wc_s32k3_cmac_fast_final()` on a context that has already transitioned to
+  streaming returns `BAD_STATE_E`. `WOLFSSL_S32K3_CMAC` is incompatible with
+  `WC_HSE_NO_ALLOC` and `WOLFSSL_NO_AES_KEY_SET_CHECK` (auto-disabled under
+  either, and `#error` if forced).
 
 #### CryptoCB devId map
 
 - `WOLFSSL_S32_DEVID` (default: `9`): Umbrella HSE callback (dispatches RNG/SEED
   to `WC_DEFAULT_RNG_DEVID`, SHA-256 to `WC_DEFAULT_SHA_DEVID`, and AES
-  CBC/ECB/GCM/SetKey using per-object `id[3]` MU)
+  CBC/ECB/GCM/SetKey and AES-CMAC using per-object `id[3]` MU)
 - `WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0` (default: `11`): HSE DRG.3 on MU0
 - `WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1` (default: `12`): HSE DRG.3 on MU1
 - `WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0` (default: `13`): HSE DRG.4 on MU0
@@ -1222,19 +1387,29 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
   chunk (`>= 64`; rounded down to a multiple of 64)
 - `WOLFSSL_S32K3_TRNG` (default: auto): Enable HSE TRNG/SEED offload
   (auto-enabled unless `WC_NO_RNG` or another explicit `WOLFSSL_S32K3_*` gate is
-  defined; defining alone disables SHA and AES offload)
+  defined; defining alone disables SHA, AES, and CMAC offload)
 - `WOLFSSL_S32K3_SHA` (default: auto): Enable HSE SHA-256 offload (auto-enabled
   unless `NO_SHA256`, `WC_HSE_NO_ALLOC`, or another explicit `WOLFSSL_S32K3_*`
-  gate is defined; defining alone disables TRNG and AES offload)
+  gate is defined; defining alone disables TRNG, AES, and CMAC offload)
 - `WOLFSSL_S32K3_AES` (default: auto): Enable HSE AES-128/256 CBC/ECB/GCM
   offload (auto-enabled unless `NO_AES`, `WOLFSSL_NO_AES_KEY_SET_CHECK`,
   MT+cache `WC_HSE_NO_ALLOC`, or another explicit `WOLFSSL_S32K3_*` gate is
-  defined; defining alone disables TRNG and SHA offload)
+  defined; defining alone disables TRNG, SHA, and CMAC offload)
+- `WOLFSSL_S32K3_CMAC` (default: auto): Enable HSE AES-CMAC offload
+  (auto-enabled when `WOLFSSL_CMAC` or `HAVE_CMAC_KDF` is in `user_settings.h`
+  and none of `NO_AES`, `WC_HSE_NO_ALLOC`, or `WOLFSSL_NO_AES_KEY_SET_CHECK` is
+  set, unless another explicit `WOLFSSL_S32K3_*` gate is defined; also define
+  `WOLFSSL_AES_DIRECT` for software fallback and `wc_AesCmacGenerate_ex()` /
+  `wc_AesCmacVerify_ex()`; defining alone disables TRNG, SHA, and AES offload)
+- `WC_HSE_CMAC_INPUT_MAX_SIZE` (default: `1792U`): Max bytes per HSE CMAC
+  streaming update chunk (`>= 16`, multiple of 16)
+- `WC_HSE_FAST_CMAC_MAX_SIZE` (default: `255U`): Max message size for HSE Fast
+  CMAC one-shot path (`1..255`)
 - `WC_HSE_CBC_CHUNK_SIZE` / `_ECB_` / `_AEAD_` (default: `1792U`): Max bytes per
   HSE AES chunk (`>= 16`, multiple of 16; also bounds CryptoCB GCM bounce AAD)
 - `WC_TEST_FORMAT_KEY_CATALOGS` (default: off): Enable `wc_HSE_TestNvmCatalog` /
   `wc_HSE_TestRamCatalog`, `wc_HSE_FormatTestKeyCatalogs()`, and
-  `WC_TEST_AES_CBC_ID` / `_GCM_ID` / `_ECB_ID` test presets
+  `WC_TEST_AES_CBC_ID` / `_GCM_ID` / `_ECB_ID` / `WC_TEST_CMAC_ID` presets
   (`WC_HSE_TEST_CATALOG_COMPACT` selects compact layout, defaulted under
   `FREERTOS`)
 - `WOLFSSL_S32K3_RNG_DIRECT` (default: off): Route `WC_ALGO_TYPE_RNG` directly
@@ -1285,11 +1460,11 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` or
   safety)
 - `WC_HSE_NO_ALLOC` (default: off): Compile out heap output bounce path (all RNG
   HAL and CryptoCB RNG/SEED APIs use static 64-byte per-(MU, channel)
-  `WC_HSE_NC_ATTR` bounce slots; incompatible with `WOLFSSL_S32K3_SHA`, and
-  with `WOLFSSL_S32K3_AES` unless `WC_HSE_DISABLE_CACHE_MANAGEMENT` and
-  `WC_HSE_ZERO_COPY_ENABLED` are set; AES still allocates `devCtx` and small
-  `hseKeyInfo_t` bounce buffers); pair with `WC_HSE_ENABLE_SHARED_MEM` for
-  fully heap-free RNG/SEED operation
+  `WC_HSE_NC_ATTR` bounce slots; incompatible with `WOLFSSL_S32K3_SHA` and
+  `WOLFSSL_S32K3_CMAC`, and with `WOLFSSL_S32K3_AES` unless
+  `WC_HSE_DISABLE_CACHE_MANAGEMENT` and `WC_HSE_ZERO_COPY_ENABLED` are set; AES
+  still allocates `devCtx` and small `hseKeyInfo_t` bounce buffers); pair with
+  `WC_HSE_ENABLE_SHARED_MEM` for fully heap-free RNG/SEED operation
 - `WC_HSE_NO_DFLASH_WAIT` (default: off): Skip Flash `MCRS.DONE` wait before
   NVM-touching HSE services
 - `WC_HSE_FLASH_MCRS_ADDR` / `_DONE` (default: `IP_FLASH->MCRS` /

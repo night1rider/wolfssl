@@ -117,7 +117,7 @@
 #endif
 
 /* Algorithm selection: define WOLFSSL_S32K3 for all supported HSE algos
- * (TRNG/SEED, SHA-256, AES), or define specific WOLFSSL_S32K3_* gates.
+ * (TRNG/SEED, SHA-256, AES, CMAC), or define specific WOLFSSL_S32K3_* gates.
  * WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS is internal, not for users. */
 
 /* Start assuming all algorithms enabled */
@@ -150,6 +150,14 @@
     #endif
 #endif
 
+#ifdef WOLFSSL_S32K3_CMAC
+    #undef WOLFSSL_S32K3_CMAC
+    #define WOLFSSL_S32K3_CMAC
+    #ifdef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+        #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
+    #endif
+#endif
+
 /* Disable S32K3 algorithms if core wolfSSL dependency is disabled */
 #if defined(WOLFSSL_S32K3_TRNG) && defined(WC_NO_RNG)
     #undef WOLFSSL_S32K3_TRNG
@@ -159,6 +167,10 @@
 #endif
 #if defined(WOLFSSL_S32K3_AES) && defined(NO_AES)
     #undef WOLFSSL_S32K3_AES
+#endif
+#if defined(WOLFSSL_S32K3_CMAC) && \
+    ((!defined(WOLFSSL_CMAC) && !defined(HAVE_CMAC_KDF)) || defined(NO_AES))
+    #undef WOLFSSL_S32K3_CMAC
 #endif
 
 /* =============================================================================
@@ -187,6 +199,12 @@
     #error "WOLFSSL_S32K3_SHA is incompatible with WC_HSE_NO_ALLOC"
 #endif
 
+/* Reject CMAC + WC_HSE_NO_ALLOC: streaming CMAC allocates devCtx and bounces
+ * port-owned buffers (stream context, tagLen, input) for timeout safety. */
+#if defined(WOLFSSL_S32K3_CMAC) && defined(WC_HSE_NO_ALLOC)
+    #error "WOLFSSL_S32K3_CMAC is incompatible with WC_HSE_NO_ALLOC"
+#endif
+
 /* Reject AES + WC_HSE_NO_ALLOC without zero-copy and disabled cache mgmt:
  * bounce paths are compiled out, and strict 32B cache alignment rejects
  * 16B IVs, AES-128 keys, and <=16B GCM tags in place. */
@@ -211,6 +229,12 @@
           (!defined(WC_HSE_ZERO_COPY_ENABLED) || \
            !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT)))
         #define WOLFSSL_S32K3_AES
+    #endif
+    #if !defined(WOLFSSL_S32K3_CMAC) && \
+        (defined(WOLFSSL_CMAC) || defined(HAVE_CMAC_KDF)) && \
+        !defined(NO_AES) && !defined(WC_HSE_NO_ALLOC) && \
+        !defined(WOLFSSL_NO_AES_KEY_SET_CHECK)
+        #define WOLFSSL_S32K3_CMAC
     #endif
     #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
 #endif
@@ -245,6 +269,21 @@
     #endif
     #ifdef WOLFSSL_NO_AES_KEY_SET_CHECK
         #error "WOLFSSL_S32K3_AES requires AES key-set check"
+    #endif
+#endif
+
+#ifdef WOLFSSL_S32K3_CMAC
+    #ifndef WOLF_PRIVATE_KEY_ID
+        #define WOLF_PRIVATE_KEY_ID
+    #endif
+    #ifndef WC_HSE_CMAC_INPUT_MAX_SIZE
+        #define WC_HSE_CMAC_INPUT_MAX_SIZE 1792U
+    #endif
+    #ifndef WC_HSE_FAST_CMAC_MAX_SIZE
+        #define WC_HSE_FAST_CMAC_MAX_SIZE  255U
+    #endif
+    #ifdef WOLFSSL_NO_AES_KEY_SET_CHECK
+        #error "WOLFSSL_S32K3_CMAC requires AES key-set check"
     #endif
 #endif
 /* =============================================================================
@@ -316,6 +355,11 @@
     #ifndef WC_TEST_AES_ECB_ID
         #define WC_TEST_AES_ECB_ID \
             { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 2, 0, \
+              WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_NONE, 0 }
+    #endif
+    #ifndef WC_TEST_CMAC_ID
+        #define WC_TEST_CMAC_ID \
+            { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
               WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_NONE, 0 }
     #endif
 #endif

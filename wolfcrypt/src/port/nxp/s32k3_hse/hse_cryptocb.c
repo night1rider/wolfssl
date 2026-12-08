@@ -120,6 +120,13 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
                 "Crypto CB CIPHER (%d)\r\n", infoArg->cipher.type);
             return WC_S32_CRYPTOCB_AES(infoArg);
 #endif
+#ifdef WC_S32_CRYPTOCB_CMAC
+        case WC_ALGO_TYPE_CMAC:
+            WOLFSSL_S32K3_DEBUG_PRINTF(
+                "Crypto CB CMAC (%d)\r\n", infoArg->cmac.type);
+            ret = WC_S32_CRYPTOCB_CMAC(infoArg);
+            break;
+#endif
 #ifdef WC_S32_CRYPTOCB_SETKEY
         case WC_ALGO_TYPE_SETKEY:
             WOLFSSL_S32K3_DEBUG_PRINTF(
@@ -207,6 +214,12 @@ int wc_S32K3_CryptoCb_Free(wc_CryptoInfo* info)
     if (info->free.algo == WC_ALGO_TYPE_CIPHER &&
         info->free.type == WC_CIPHER_AES) {
         (void)wc_s32k3_aes_free((Aes*)info->free.obj);
+    }
+#endif
+#ifdef WOLFSSL_S32K3_CMAC
+    if (info->free.algo == WC_ALGO_TYPE_CMAC &&
+        info->free.type == WC_CMAC_AES) {
+        (void)wc_s32k3_cmac_free((Cmac*)info->free.obj);
     }
 #endif
     return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);

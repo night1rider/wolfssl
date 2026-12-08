@@ -1037,9 +1037,9 @@ static void wc_HSE_DisableAllMuInterrupts(void)
     return;
 }
 
-#if defined(WOLFSSL_S32K3_SHA)
+#if defined(WOLFSSL_S32K3_SHA) || defined(WOLFSSL_S32K3_CMAC)
 /* =============================================================================
- *  Streaming Context Export / Import (SHA-256)
+ *  Streaming Context Export / Import (SHA-256 / CMAC)
  * ===========================================================================*/
 
 uint32_t wc_HSE_ExportStreamContext_alloc_ex(uint8_t muInstance,
@@ -1351,9 +1351,9 @@ uint32_t wc_HSE_ImportStreamContext(uint8_t streamId,
     wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
     return ret;
 }
-#endif /* WOLFSSL_S32K3_SHA */
+#endif /* WOLFSSL_S32K3_SHA || WOLFSSL_S32K3_CMAC */
 
-#if defined(WOLFSSL_S32K3_AES)
+#if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)
 /* =============================================================================
  *  Key Management Helpers
  * ===========================================================================*/
@@ -1495,6 +1495,6 @@ uint32_t wc_HSE_GetKeyBitLen(uint32_t keyHandle, uint16_t* pKeyBitLen)
     wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
     return ret;
 }
-#endif /* WOLFSSL_S32K3_AES */
+#endif /* WOLFSSL_S32K3_AES || WOLFSSL_S32K3_CMAC */
 
 #endif /* WOLFSSL_S32 && WOLFSSL_S32K3 */

@@ -233,7 +233,7 @@ enum WcHashAllocHse {
 #endif /* BUILDING_WOLFSSL || WC_HSE_PUBLIC */
 
 /* AES (CBC / ECB / GCM) CryptoCB and SetKey entry points. */
-#if defined(WOLFSSL_S32K3_AES)
+#if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)
     #ifdef __cplusplus
         }  /* extern "C" */
     #endif
@@ -241,6 +241,9 @@ enum WcHashAllocHse {
     #ifdef __cplusplus
         extern "C" {
     #endif
+#endif
+
+#if defined(WOLFSSL_S32K3_AES)
     #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
         /* AES cipher callback (CBC/ECB/GCM; requires bound devCtx; clears
          * keyInstalled on SKIP_IMPORT). Returns 0, CRYPTOCB_UNAVAILABLE,
@@ -258,12 +261,73 @@ enum WcHashAllocHse {
         WC_HSE_API int wc_S32K3_AesSetKey_HSE_ex(Aes* aes, const byte* key,
                                                  word32 keylen, const byte* iv,
                                                  int8_t channel);
-        /* Release aes->devCtx while preserving the HSE key slot (call
-         * wc_HSE_EraseKey to scrub). Returns BAD_FUNC_ARG if aes is NULL. */
-        WC_HSE_API int wc_s32k3_aes_free(Aes* aes);
     #endif
 #else
     #undef WC_S32_CRYPTOCB_AES
+#endif
+
+#if (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
+    /* Release aes->devCtx while preserving the HSE key slot (call
+     * wc_HSE_EraseKey to scrub). Returns BAD_FUNC_ARG if aes is NULL. */
+    WC_HSE_API int wc_s32k3_aes_free(Aes* aes);
+#endif
+
+/* CMAC (one-shot, Fast CMAC, and streaming) CryptoCB entry points. */
+#if defined(WOLFSSL_S32K3_CMAC)
+    #ifdef __cplusplus
+        }  /* extern "C" */
+    #endif
+    #include <wolfssl/wolfcrypt/cmac.h>
+    #ifdef __cplusplus
+        extern "C" {
+    #endif
+    #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
+        /* CMAC CryptoCB (Init, Update, Final; keyed one-shot declines; call
+         * wc_CmacFree before re-init or after Init timeout). Returns 0,
+         * CRYPTOCB_UNAVAILABLE, BAD_FUNC_ARG/STATE_E, MEMORY_E, acq/HW/TO. */
+        WC_HSE_API int wc_S32K3_CryptoCb_Cmac(wc_CryptoInfo* info);
+        #define WC_S32_CRYPTOCB_CMAC wc_S32K3_CryptoCb_Cmac
+
+        /* Best-effort erase of IMPORTed RAM key (SKIP_IMPORT untouched),
+         * wipe/free msg & devCtx. Returns BAD_FUNC_ARG if NULL, else 0. */
+        WC_HSE_API int wc_s32k3_cmac_free(Cmac* cmac);
+        /* Streaming CMAC update (do not mix wc_CMAC_Grow on HSE Cmac; fails
+         * closed WC_HW_E after err). Returns 0, CRYPTOCB_UNAVAILABLE,
+         * BAD_FUNC_ARG, BAD_STATE_E, MEMORY_E, acq/BAD_MUTEX_E/HW/TIMEOUT. */
+        WC_HSE_API int wc_s32k3_cmac_update(Cmac* cmac, const byte* in,
+                                            word32 inSz);
+        /* Caller-owned channel & stream on cmac->id[WC_HSE_ID_MU] (acquire
+         * stream before channel; validates MU & streamId). Same errors. */
+        WC_HSE_API int wc_s32k3_cmac_update_ex(Cmac* cmac, const byte* in,
+                                               word32 inSz, int8_t channel,
+                                               int8_t streamId);
+        /* Streaming/OnePass final (*outSz in [WC_CMAC_TAG_MIN_SZ, 16]; resets
+         * buffer on ok; keeps devCtx for Free). Returns 0, BAD_FUNC_ARG,
+         * CRYPTOCB_UNAVAILABLE, acq/WC_HW_E (incl. OOM)/WC_TIMEOUT_E. */
+        WC_HSE_API int wc_s32k3_cmac_stream_final(Cmac* cmac, byte* out,
+                                                  word32* outSz);
+        /* Caller-owned channel & stream on cmac->id[WC_HSE_ID_MU]; streamId
+         * used only mid-stream (range-checked [0, STREAMS_PER_MU)). */
+        WC_HSE_API int wc_s32k3_cmac_stream_final_ex(Cmac* cmac, byte* out,
+                                                     word32* outSz,
+                                                     int8_t channel,
+                                                     int8_t streamId);
+        #if defined(WOLFSSL_HASH_KEEP) && defined(HSE_SPT_FAST_CMAC)
+        /* Fast CMAC final (*outSz in [WC_CMAC_TAG_MIN_SZ, 16]; fails closed).
+         * Returns 0, BAD_FUNC_ARG, CRYPTOCB_UNAVAILABLE, BAD_STATE_E (if
+         * streaming), acq/WC_HW_E/WC_TIMEOUT_E; keeps devCtx for Free. */
+        WC_HSE_API int wc_s32k3_cmac_fast_final(Cmac* cmac, byte* out,
+                                                word32* outSz);
+        /* Caller-owned channel on cmac->id[WC_HSE_ID_MU] (no stream needed;
+         * same return codes & fail-closed contract as fast_final). */
+        WC_HSE_API int wc_s32k3_cmac_fast_final_ex(Cmac* cmac, byte* out,
+                                                   word32* outSz,
+                                                   int8_t channel);
+        #endif
+    #endif
+#else
+    #undef WC_S32_CRYPTOCB_CMAC
 #endif
 
 #ifdef __cplusplus

@@ -34,7 +34,7 @@
     #include <Cache_Ip.h>
 #endif
 
-#if defined(WOLFSSL_S32K3_AES)
+#if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)
     #include <wolfssl/wolfcrypt/aes.h>
 #endif
 
@@ -237,7 +237,7 @@ WC_HSE_LOCAL uint32_t wc_HSE_RngAutoChannel(uint8_t *pOutput, uint32_t numBytes,
     WC_HSE_KEY_HANDLE((ctx)->hseKeyCatalog, (ctx)->hseKeyGroup, \
                       (ctx)->hseKeySlot)
 
-#if defined(WOLFSSL_S32K3_AES)
+#if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)
 /* Fill common targetKeyHandle / pKeyInfo / invalid cipher&auth fields. */
 WC_HSE_LOCAL void wc_HSE_SetupImportKeyReq(
     volatile wc_hseSrvDescriptor_t *srvDesc, uint32_t targetKeyHandle,

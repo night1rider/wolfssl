@@ -24,7 +24,7 @@
 #include <wolfssl/wolfcrypt/libwolfssl_sources.h>
 
 #if defined(WOLFSSL_S32) && defined(WOLFSSL_S32K3) && \
-    defined(WOLFSSL_S32K3_AES)
+    (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC))
 
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_port.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
@@ -34,6 +34,7 @@
     #include <Cache_Ip.h>
 #endif
 
+#if defined(WOLFSSL_S32K3_AES)
 #if (WC_HSE_CBC_CHUNK_SIZE) < 16 || ((WC_HSE_CBC_CHUNK_SIZE) % 16) != 0
     #error "WC_HSE_CBC_CHUNK_SIZE must be a non-zero multiple of 16"
 #endif
@@ -43,6 +44,7 @@
 #if (WC_HSE_AEAD_CHUNK_SIZE) < 16 || ((WC_HSE_AEAD_CHUNK_SIZE) % 16) != 0
     #error "WC_HSE_AEAD_CHUNK_SIZE must be a non-zero multiple of 16"
 #endif
+#endif /* WOLFSSL_S32K3_AES */
 
 /* =============================================================================
  *  AES Key Import HAL
@@ -342,6 +344,7 @@ int wc_s32k3_aes_ensure_ctx(Aes* aes)
                                    aes->heap);
 }
 
+#if defined(WOLFSSL_S32K3_AES)
 /* =============================================================================
  *  AES-CBC / AES-ECB HAL
  * ===========================================================================*/
@@ -2741,4 +2744,6 @@ int wc_S32K3_AesSetKey_HSE(Aes* aes, const byte* key, word32 keylen,
     return ret;
 }
 
-#endif /* WOLFSSL_S32 && WOLFSSL_S32K3 && WOLFSSL_S32K3_AES */
+#endif /* WOLFSSL_S32K3_AES */
+
+#endif /* WOLFSSL_S32 && WOLFSSL_S32K3 && (AES || CMAC) */
