@@ -36,6 +36,9 @@
 #if defined(HAVE_ECC) && defined(WOLFSSL_S32K3_ECC)
     #include <wolfssl/wolfcrypt/ecc.h>
 #endif
+#if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
+    #include <wolfssl/wolfcrypt/rsa.h>
+#endif
 
 /* HSE HAL visibility: internal (WC_HSE_LOCAL) by default; define
  * WC_HSE_PUBLIC (or WOLFSSL_S32K3_HSE_PUBLIC) to export publicly. */
@@ -563,10 +566,13 @@ typedef enum {
 #define WC_HSE_AUTH_CIPHER_MODE_GCM        HSE_AUTH_CIPHER_MODE_GCM
 #define WC_HSE_KEY_TYPE_AES                HSE_KEY_TYPE_AES
 #define WC_HSE_SIGN_ECDSA                  HSE_SIGN_ECDSA
+#define WC_HSE_SIGN_RSASSA_PKCS1_V15       HSE_SIGN_RSASSA_PKCS1_V15
+#define WC_HSE_RSA_ALGO_NO_PADDING         HSE_RSA_ALGO_NO_PADDING
 #define WC_HSE_EC_SEC_SECP256R1            HSE_EC_SEC_SECP256R1
 #define WC_HSE_EC_SEC_SECP521R1            HSE_EC_SEC_SECP521R1
 #define WC_HSE_KEY_GEN_ECC_KEY_PAIR        HSE_KEY_GEN_ECC_KEY_PAIR
 #define WC_HSE_KEY_FORMAT_ECC_PUB_RAW      HSE_KEY_FORMAT_ECC_PUB_RAW
+#define WC_HSE_KEY_GEN_RSA_KEY_PAIR        HSE_KEY_GEN_RSA_KEY_PAIR
 #define WC_HSE_CIPHER_DIR_ENCRYPT          HSE_CIPHER_DIR_ENCRYPT
 #define WC_HSE_CIPHER_DIR_DECRYPT          HSE_CIPHER_DIR_DECRYPT
 #define WC_HSE_CIPHER_ALGO_AES             HSE_CIPHER_ALGO_AES
@@ -707,6 +713,26 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
     #define WC_HSE_RAM_ECC_PUB_P521_SLOT        0
 #endif
 
+#ifndef WC_HSE_RAM_RSA_PUB_2048_CATALOG
+    #define WC_HSE_RAM_RSA_PUB_2048_CATALOG     HSE_KEY_CATALOG_ID_RAM
+#endif
+#ifndef WC_HSE_RAM_RSA_PUB_2048_GROUP
+    #define WC_HSE_RAM_RSA_PUB_2048_GROUP       (5 + WC_HSE_RAM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_RAM_RSA_PUB_2048_SLOT
+    #define WC_HSE_RAM_RSA_PUB_2048_SLOT        0
+#endif
+
+#ifndef WC_HSE_RAM_RSA_PUB_4096_CATALOG
+    #define WC_HSE_RAM_RSA_PUB_4096_CATALOG     HSE_KEY_CATALOG_ID_RAM
+#endif
+#ifndef WC_HSE_RAM_RSA_PUB_4096_GROUP
+    #define WC_HSE_RAM_RSA_PUB_4096_GROUP       (6 + WC_HSE_RAM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_RAM_RSA_PUB_4096_SLOT
+    #define WC_HSE_RAM_RSA_PUB_4096_SLOT        0
+#endif
+
 #ifndef WC_HSE_RAM_SHARED_SECRET_P256_GROUP
     #define WC_HSE_RAM_SHARED_SECRET_P256_GROUP (7 + WC_HSE_RAM_SHE_GROUPS)
 #endif
@@ -731,6 +757,40 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
 #endif
 #ifndef WC_HSE_RAM_AES_128_KEY_SLOT
     #define WC_HSE_RAM_AES_128_KEY_SLOT         0
+#endif
+
+/* NVM RSA keypair groups (2048-bit & 4096-bit). Keep legacy
+ * WC_HSE_RAM_RSA_PAIR_* aliases for backward compatibility. */
+#ifndef WC_HSE_NVM_RSA_PAIR_2048_CATALOG
+    #define WC_HSE_NVM_RSA_PAIR_2048_CATALOG    HSE_KEY_CATALOG_ID_NVM
+#endif
+#ifndef WC_HSE_NVM_RSA_PAIR_2048_GROUP
+    #define WC_HSE_NVM_RSA_PAIR_2048_GROUP      (0 + WC_HSE_NVM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_NVM_RSA_PAIR_2048_SLOT
+    #define WC_HSE_NVM_RSA_PAIR_2048_SLOT       0
+#endif
+#ifndef WC_HSE_RAM_RSA_PAIR_2048_CATALOG
+    #define WC_HSE_RAM_RSA_PAIR_2048_CATALOG    WC_HSE_NVM_RSA_PAIR_2048_CATALOG
+#endif
+#ifndef WC_HSE_RAM_RSA_PAIR_2048_SLOT
+    #define WC_HSE_RAM_RSA_PAIR_2048_SLOT       WC_HSE_NVM_RSA_PAIR_2048_SLOT
+#endif
+
+#ifndef WC_HSE_NVM_RSA_PAIR_4096_CATALOG
+    #define WC_HSE_NVM_RSA_PAIR_4096_CATALOG    HSE_KEY_CATALOG_ID_NVM
+#endif
+#ifndef WC_HSE_NVM_RSA_PAIR_4096_GROUP
+    #define WC_HSE_NVM_RSA_PAIR_4096_GROUP      (1 + WC_HSE_NVM_SHE_GROUPS)
+#endif
+#ifndef WC_HSE_NVM_RSA_PAIR_4096_SLOT
+    #define WC_HSE_NVM_RSA_PAIR_4096_SLOT       0
+#endif
+#ifndef WC_HSE_RAM_RSA_PAIR_4096_CATALOG
+    #define WC_HSE_RAM_RSA_PAIR_4096_CATALOG    WC_HSE_NVM_RSA_PAIR_4096_CATALOG
+#endif
+#ifndef WC_HSE_RAM_RSA_PAIR_4096_SLOT
+    #define WC_HSE_RAM_RSA_PAIR_4096_SLOT       WC_HSE_NVM_RSA_PAIR_4096_SLOT
 #endif
 
 /* Attribute IDs */
@@ -1276,7 +1336,7 @@ WC_HSE_API uint32_t wc_HSE_ImportStreamContext_native_ex(
  *  Key Management & SYMMETRIC (AES-CBC / ECB / GCM / AEAD) HAL
  * ===========================================================================*/
 #if (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC) || \
-     defined(WOLFSSL_S32K3_ECC)) && \
+     defined(WOLFSSL_S32K3_ECC) || defined(WOLFSSL_S32K3_RSA)) && \
     (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
 /* Erase a key slot or query its bit length. _ex takes a caller-owned
  * (muInstance, requestedCh) and heap hint; default wrappers acquire on MU0
@@ -1290,7 +1350,7 @@ WC_HSE_API uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance,
                                            uint16_t* pKeyBitLen, void* heap);
 WC_HSE_API uint32_t wc_HSE_GetKeyBitLen(uint32_t keyHandle,
                                         uint16_t* pKeyBitLen);
-#endif /* (AES || CMAC || ECC) && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
+#endif /* (AES || CMAC || ECC || RSA) && (BUILDING_WOLFSSL || WC_HSE_PUBLIC) */
 
 #if (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC)) && \
     (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
@@ -2072,6 +2132,256 @@ WC_HSE_API uint32_t wc_HSE_EccVerify_native(wc_HSE_Context_t* hseCtx,
                                             uint32_t *pSigSLen, int *result);
 #endif /* WC_HSE_ZERO_COPY_ENABLED */
 #endif /* HAVE_ECC && WOLFSSL_S32K3_ECC && (BUILDING_WOLFSSL || WC_HSE_PUB) */
+
+/* =============================================================================
+ *  ASYMMETRIC - RSA HAL
+ * ===========================================================================*/
+#if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA) && \
+    (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
+/* Import RSA key pair (n/e/d; d <= n) or public key (n/e) into hseCtx's slot
+ * (stages DMA buffers before pre-erasing existing slot; n <= RSA_MAX_SIZE/8,
+ * e <= 16B). Generate an RSA key pair in HSE (RSA_MIN_SIZE <= keyBitLen <=
+ * RSA_MAX_SIZE, odd e >= 3; pre-erases slot after staging; does not return n,
+ * so callers needing n via HAL must pass EXPORTABLE and call
+ * wc_HSE_ExportRsaPublicKey*; CryptoCB wc_MakeRsaKey captures n via pModulus
+ * without requiring EXPORTABLE). Export writes n/e into wolfCrypt RsaKey
+ * (requires EXPORTABLE flag; rejects non-RSA keyType with INVALID_PARAM;
+ * always sets key->type = RSA_PUBLIC; private components never leave HSE;
+ * returns INVALID_PARAM if HSE reports n/e length 0 or > RSA_MAX_SIZE/8 or
+ * > 16B, or GENERAL_ERROR with key->n/key->e cleared if mp import fails).
+ * Wrappers acquire on MU0. Returns OK, INVALID_PARAM, TIMEOUT (channel
+ * quarantined), HSE srv rsp, or wrapper GENERAL_ERROR / (uint32_t)acqRet. */
+#ifndef WOLFSSL_RSA_PUBLIC_ONLY
+WC_HSE_API uint32_t wc_HSE_ImportRsaPrivateKey_ex(wc_HSE_Context_t* hseCtx,
+                                                  uint8_t muInstance,
+                                                  int8_t requestedCh,
+                                                  RsaKey* key,
+                                                  uint16_t keyFlags,
+                                                  void* heap);
+WC_HSE_API uint32_t wc_HSE_ImportRsaPrivateKey(wc_HSE_Context_t* hseCtx,
+                                               RsaKey* key, uint16_t keyFlags);
+#endif
+WC_HSE_API uint32_t wc_HSE_ImportRsaPublicKey_ex(wc_HSE_Context_t* hseCtx,
+                                                 uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 RsaKey* key, uint16_t keyFlags,
+                                                 void* heap);
+WC_HSE_API uint32_t wc_HSE_ImportRsaPublicKey(wc_HSE_Context_t* hseCtx,
+                                              RsaKey* key, uint16_t keyFlags);
+WC_HSE_API uint32_t wc_HSE_GenerateRsaKeyPair_ex(wc_HSE_Context_t* hseCtx,
+                                                 uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 uint32_t keyBitLen, long e,
+                                                 uint16_t keyFlags, void* heap);
+WC_HSE_API uint32_t wc_HSE_GenerateRsaKeyPair(wc_HSE_Context_t* hseCtx,
+                                              uint32_t keyBitLen, long e,
+                                              uint16_t keyFlags);
+WC_HSE_API uint32_t wc_HSE_ExportRsaPublicKey_ex(wc_HSE_Context_t* hseCtx,
+                                                 uint8_t muInstance,
+                                                 int8_t requestedCh,
+                                                 RsaKey* key, void* heap);
+WC_HSE_API uint32_t wc_HSE_ExportRsaPublicKey(wc_HSE_Context_t* hseCtx,
+                                              RsaKey* key);
+
+/* RSASSA-PKCS1-v1.5 pre-hashed sign (bInputIsHashed=1; requires SIGN flag).
+ * hashAlgo must be WC_HSE_HASH_ALGO_SHA_1/SHA2_224/SHA2_256/SHA2_384/SHA2_512
+ * matching hashLen (validated locally before sending to HSE; mismatches
+ * return INVALID_PARAM). *pSignatureLen is capacity in and signature length
+ * out. Under WC_HSE_ZERO_COPY_ENABLED dispatchers use _native when both
+ * buffers pass wc_HSE_CanDma(); in MT+D-cache builds
+ * (WC_HSE_STRICT_CACHE_ALIGN), every _native caller buffer must have
+ * 32-byte-aligned address AND length (so 20/28/48-byte digests return
+ * INVALID_PARAM on _native; dispatchers fall back to _alloc). Whenever
+ * _native runs (directly or via wc_HSE_RsaSign* on DMA-reachable buffers),
+ * caller buffers remain HSE-owned after TIMEOUT until
+ * wc_HSE_ReclaimAllAbandoned() / channel reclaim runs (never free or reuse
+ * them early). Wrappers acquire on MU0. Returns OK, INVALID_PARAM, TIMEOUT,
+ * HSE srv rsp, or wrapper GENERAL_ERROR / (uint32_t)acqRet. */
+WC_HSE_API uint32_t wc_HSE_RsaSign_ex(wc_HSE_Context_t* hseCtx,
+                                      uint8_t muInstance, int8_t requestedCh,
+                                      const uint8_t *pHash, uint32_t hashLen,
+                                      uint8_t hashAlgo, uint8_t *pSignature,
+                                      uint32_t *pSignatureLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaSign(wc_HSE_Context_t* hseCtx,
+                                   const uint8_t *pHash, uint32_t hashLen,
+                                   uint8_t hashAlgo, uint8_t *pSignature,
+                                   uint32_t *pSignatureLen);
+WC_HSE_API uint32_t wc_HSE_RsaSign_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                            uint8_t muInstance,
+                                            int8_t requestedCh,
+                                            const uint8_t *pHash,
+                                            uint32_t hashLen, uint8_t hashAlgo,
+                                            uint8_t *pSignature,
+                                            uint32_t *pSignatureLen,
+                                            void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaSign_alloc(wc_HSE_Context_t* hseCtx,
+                                         const uint8_t *pHash, uint32_t hashLen,
+                                         uint8_t hashAlgo, uint8_t *pSignature,
+                                         uint32_t *pSignatureLen);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_RsaSign_native_ex(wc_HSE_Context_t* hseCtx,
+                                             uint8_t muInstance,
+                                             int8_t requestedCh,
+                                             const uint8_t *pHash,
+                                             uint32_t hashLen, uint8_t hashAlgo,
+                                             uint8_t *pSignature,
+                                             uint32_t *pSignatureLen,
+                                             void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaSign_native(wc_HSE_Context_t* hseCtx,
+                                          const uint8_t *pHash,
+                                          uint32_t hashLen, uint8_t hashAlgo,
+                                          uint8_t *pSignature,
+                                          uint32_t *pSignatureLen);
+#endif
+
+/* RSASSA-PKCS1-v1.5 pre-hashed verify (bInputIsHashed=1; requires VERIFY
+ * flag). hashAlgo must be WC_HSE_HASH_ALGO_SHA_1/SHA2_224/SHA2_256/SHA2_384/
+ * SHA2_512 matching hashLen (validated locally before sending to HSE). Sets
+ * *pResult = 0 on entry (when non-NULL); returns OK with *pResult = 1 on valid
+ * signature, or WC_HSE_SRV_RSP_VERIFY_FAILED with *pResult = 0 on invalid
+ * signature (aligned with wc_HSE_EccVerify*). Same zero-copy / strict-32B
+ * _native / TIMEOUT / MU0 wrapper rules as wc_HSE_RsaSign*. */
+WC_HSE_API uint32_t wc_HSE_RsaVerify_ex(wc_HSE_Context_t* hseCtx,
+                                        uint8_t muInstance, int8_t requestedCh,
+                                        const uint8_t *pSignature,
+                                        uint32_t signatureLen,
+                                        const uint8_t *pHash, uint32_t hashLen,
+                                        uint8_t hashAlgo, int *pResult,
+                                        void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaVerify(wc_HSE_Context_t* hseCtx,
+                                     const uint8_t *pSignature,
+                                     uint32_t signatureLen,
+                                     const uint8_t *pHash, uint32_t hashLen,
+                                     uint8_t hashAlgo, int *pResult);
+WC_HSE_API uint32_t wc_HSE_RsaVerify_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                              uint8_t muInstance,
+                                              int8_t requestedCh,
+                                              const uint8_t *pSignature,
+                                              uint32_t signatureLen,
+                                              const uint8_t *pHash,
+                                              uint32_t hashLen,
+                                              uint8_t hashAlgo, int *pResult,
+                                              void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaVerify_alloc(wc_HSE_Context_t* hseCtx,
+                                           const uint8_t *pSignature,
+                                           uint32_t signatureLen,
+                                           const uint8_t *pHash,
+                                           uint32_t hashLen, uint8_t hashAlgo,
+                                           int *pResult);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_RsaVerify_native_ex(wc_HSE_Context_t* hseCtx,
+                                               uint8_t muInstance,
+                                               int8_t requestedCh,
+                                               const uint8_t *pSignature,
+                                               uint32_t signatureLen,
+                                               const uint8_t *pHash,
+                                               uint32_t hashLen,
+                                               uint8_t hashAlgo, int *pResult,
+                                               void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaVerify_native(wc_HSE_Context_t* hseCtx,
+                                            const uint8_t *pSignature,
+                                            uint32_t signatureLen,
+                                            const uint8_t *pHash,
+                                            uint32_t hashLen, uint8_t hashAlgo,
+                                            int *pResult);
+#endif
+
+/* Raw RSA NO_PADDING modular exponentiation: RsaPublicDecrypt* runs HSE
+ * RSA_CIPHER ENCRYPT (m^e mod n; requires ENCRYPT key flag, does NOT verify
+ * padding or signatures), and RsaPrivateEncrypt* runs HSE RSA_CIPHER DECRYPT
+ * (c^d mod n; requires DECRYPT key flag). *pOutLen is capacity in and byte
+ * length out. RsaPrivateEncrypt_ex() and CryptoCB RSA_PUBLIC_DECRYPT always
+ * use the quarantined _alloc bounce buffer so a late HSE completion after
+ * TIMEOUT cannot write into freed caller memory or wolfCrypt's key->data.
+ * Direct wc_HSE_RsaPublicDecrypt* dispatches to _native when caller buffers
+ * pass wc_HSE_CanDma() under WC_HSE_ZERO_COPY_ENABLED; on TIMEOUT those
+ * caller-owned DMA buffers stay HSE-owned until reclaimed (never free or
+ * reuse early). Direct _native calls invalidate, zero, and cache-clean full
+ * caller pOut capacity on any non-OK, non-TIMEOUT completion or out-of-range
+ * HSE output length (leaving pOut untouched on TIMEOUT), and follow the same
+ * strict-32B / TIMEOUT / MU0 rules as wc_HSE_RsaSign*. */
+WC_HSE_API uint32_t wc_HSE_RsaPublicDecrypt_ex(wc_HSE_Context_t* hseCtx,
+                                               uint8_t muInstance,
+                                               int8_t requestedCh,
+                                               const uint8_t *pInput,
+                                               uint32_t inputLen, uint8_t *pOut,
+                                               uint32_t *pOutLen, int *pResult,
+                                               void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaPublicDecrypt(wc_HSE_Context_t* hseCtx,
+                                            const uint8_t *pInput,
+                                            uint32_t inputLen, uint8_t *pOut,
+                                            uint32_t *pOutLen, int *pResult);
+WC_HSE_API uint32_t wc_HSE_RsaPublicDecrypt_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                                     uint8_t muInstance,
+                                                     int8_t requestedCh,
+                                                     const uint8_t *pInput,
+                                                     uint32_t inputLen,
+                                                     uint8_t *pOut,
+                                                     uint32_t *pOutLen,
+                                                     int *pResult, void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaPublicDecrypt_alloc(wc_HSE_Context_t* hseCtx,
+                                                  const uint8_t *pInput,
+                                                  uint32_t inputLen,
+                                                  uint8_t *pOut,
+                                                  uint32_t *pOutLen,
+                                                  int *pResult);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_RsaPublicDecrypt_native_ex(wc_HSE_Context_t* hseCtx,
+                                                      uint8_t muInstance,
+                                                      int8_t requestedCh,
+                                                      const uint8_t *pInput,
+                                                      uint32_t inputLen,
+                                                      uint8_t *pOut,
+                                                      uint32_t *pOutLen,
+                                                      int *pResult, void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaPublicDecrypt_native(wc_HSE_Context_t* hseCtx,
+                                                   const uint8_t *pInput,
+                                                   uint32_t inputLen,
+                                                   uint8_t *pOut,
+                                                   uint32_t *pOutLen,
+                                                   int *pResult);
+#endif
+
+WC_HSE_API uint32_t wc_HSE_RsaPrivateEncrypt_ex(wc_HSE_Context_t* hseCtx,
+                                                uint8_t muInstance,
+                                                int8_t requestedCh,
+                                                const uint8_t *pInput,
+                                                uint32_t inputLen,
+                                                uint8_t *pOut,
+                                                uint32_t *pOutLen, void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaPrivateEncrypt(wc_HSE_Context_t* hseCtx,
+                                             const uint8_t *pInput,
+                                             uint32_t inputLen, uint8_t *pOut,
+                                             uint32_t *pOutLen);
+WC_HSE_API uint32_t wc_HSE_RsaPrivateEncrypt_alloc_ex(wc_HSE_Context_t* hseCtx,
+                                                      uint8_t muInstance,
+                                                      int8_t requestedCh,
+                                                      const uint8_t *pInput,
+                                                      uint32_t inputLen,
+                                                      uint8_t *pOut,
+                                                      uint32_t *pOutLen,
+                                                      void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaPrivateEncrypt_alloc(wc_HSE_Context_t* hseCtx,
+                                                   const uint8_t *pInput,
+                                                   uint32_t inputLen,
+                                                   uint8_t *pOut,
+                                                   uint32_t *pOutLen);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+WC_HSE_API uint32_t wc_HSE_RsaPrivateEncrypt_native_ex(wc_HSE_Context_t* hseCtx,
+                                                       uint8_t muInstance,
+                                                       int8_t requestedCh,
+                                                       const uint8_t *pInput,
+                                                       uint32_t inputLen,
+                                                       uint8_t *pOut,
+                                                       uint32_t *pOutLen,
+                                                       void* heap);
+WC_HSE_API uint32_t wc_HSE_RsaPrivateEncrypt_native(wc_HSE_Context_t* hseCtx,
+                                                    const uint8_t *pInput,
+                                                    uint32_t inputLen,
+                                                    uint8_t *pOut,
+                                                    uint32_t *pOutLen);
+#endif
+#endif /* !NO_RSA && WOLFSSL_S32K3_RSA && (BUILDING_WOLFSSL || WC_HSE_PUB) */
 
 #ifdef __cplusplus
 }

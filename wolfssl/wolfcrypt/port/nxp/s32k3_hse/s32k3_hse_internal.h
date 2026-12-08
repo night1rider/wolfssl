@@ -238,7 +238,7 @@ WC_HSE_LOCAL uint32_t wc_HSE_RngAutoChannel(uint8_t *pOutput, uint32_t numBytes,
                       (ctx)->hseKeySlot)
 
 #if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC) || \
-    defined(WOLFSSL_S32K3_ECC)
+    defined(WOLFSSL_S32K3_ECC) || defined(WOLFSSL_S32K3_RSA)
 /* Fill common targetKeyHandle / pKeyInfo / invalid cipher&auth fields. */
 WC_HSE_LOCAL void wc_HSE_SetupImportKeyReq(
     volatile wc_hseSrvDescriptor_t *srvDesc, uint32_t targetKeyHandle,
@@ -325,6 +325,67 @@ WC_HSE_LOCAL int wc_s32k3_ecdsa_verify_wrapper_ex(const byte* sig,
 WC_HSE_LOCAL int wc_s32k3_ecc_keygen_ex(WC_RNG* rng, ecc_key* key, int size,
                                         int curveId);
 #endif /* WOLFSSL_S32K3_ECC */
+
+#if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
+/* Allocate key->devCtx from 7B key->id[] if unset; returns 0,
+ * CRYPTOCB_UNAVAILABLE (idLen != 7), BAD_FUNC_ARG, or MEMORY_E. */
+WC_HSE_LOCAL int wc_s32k3_rsa_ensure_ctx(RsaKey* key);
+#ifdef WOLF_CRYPTO_CB_SETKEY
+/* SetKey helpers (caller owns channel on obj->id[MU]; keySz ignored).
+ * Clears stale SW private components; IMPORT loads HSE slot and copies n/e
+ * into obj (erasing orphaned RAM slot on copy fail); SKIP_IMPORT validates
+ * keyType (RSA_PAIR for Priv, RSA_PAIR/RSA_PUB for Pub), keyBitLen, and
+ * non-zero tmpKey n/e against exported HSE n/e. Returns 0, BAD_FUNC_ARG,
+ * WC_KEY_SIZE_E, MEMORY_E, CRYPTOCB_UNAVAILABLE, MP_VAL, WC_HW_E, or
+ * WC_TIMEOUT_E. */
+#ifndef WOLFSSL_RSA_PUBLIC_ONLY
+WC_HSE_LOCAL int wc_S32K3_RsaSetKey_Priv_ex(RsaKey* obj, RsaKey* tmpKey,
+                                            word32 keySz, int8_t channel);
+#endif
+WC_HSE_LOCAL int wc_S32K3_RsaSetKey_Pub_ex(RsaKey* obj, RsaKey* tmpKey,
+                                           word32 keySz, int8_t channel);
+#endif
+#if defined(WC_S32_CRYPTOCB_RSA_SIGN) || defined(WC_S32_CRYPTOCB_RSA_VERIFY)
+/* Validate CryptoCB raw RSA input representative: enforces in > 1 on decrypt
+ * types (including OAEP, since CryptoCB does not carry checkSmallCt) even when
+ * key->n is empty; when key->n is populated, also enforces inLen == nLen on
+ * RSA_PUBLIC_DECRYPT, in < n - 1 on decrypt types, and in < n on encrypt
+ * types. Returns 0, BAD_FUNC_ARG, MEMORY_E, or RSA_OUT_OF_RANGE_E. */
+WC_HSE_LOCAL int wc_s32k3_rsa_check_in(const byte* in, word32 inLen,
+                                       const RsaKey* key, int type);
+#endif
+#ifdef WC_S32_CRYPTOCB_RSA_SIGN
+/* Raw NO_PADDING RSA private modexp on caller-owned channel (requires
+ * inLen == modulus byte length; resolves length from key->n or GET_KEY_INFO
+ * validating RSA_PAIR). Returns 0, BAD_FUNC_ARG, MEMORY_E,
+ * CRYPTOCB_UNAVAILABLE, WC_HW_E, or WC_TIMEOUT_E. */
+WC_HSE_LOCAL int wc_s32k3_rsa_private_encrypt_wrapper_ex(const byte* in,
+                                                         word32 inLen,
+                                                         byte* out,
+                                                         word32* outLen,
+                                                         RsaKey* key,
+                                                         int8_t channel);
+#endif
+#ifdef WC_S32_CRYPTOCB_RSA_VERIFY
+/* Raw NO_PADDING RSA public modexp on caller-owned channel. Returns 0,
+ * BAD_FUNC_ARG, MEMORY_E, CRYPTOCB_UNAVAILABLE, WC_HW_E, or WC_TIMEOUT_E. */
+WC_HSE_LOCAL int wc_s32k3_rsa_public_decrypt_wrapper_ex(const byte* in,
+                                                        word32 inLen, byte* out,
+                                                        word32* outLen,
+                                                        RsaKey* key,
+                                                        int8_t channel);
+#endif
+#if defined(WOLFSSL_KEY_GEN) && !defined(WOLFSSL_RSA_PUBLIC_ONLY)
+/* Keygen/SKIP-export on key->id[MU] (acquires its own channels; SW keygen
+ * generates in software then imports; native keygen retries GENERAL_ERROR up
+ * to WC_HSE_RSA_KEYGEN_RETRIES; SKIP_IMPORT verifies RSA_PAIR, bitlen == size,
+ * and exponent == e). Populates key->n/e and sets type = RSA_PRIVATE.
+ * Returns 0, BAD_FUNC_ARG, WC_KEY_SIZE_E, NOT_COMPILED_IN, MEMORY_E,
+ * acq err, WC_HW_E, WC_TIMEOUT_E, or SW keygen errors. */
+WC_HSE_LOCAL int wc_s32k3_rsa_keygen_ex(WC_RNG* rng, RsaKey* key, int size,
+                                        long e);
+#endif
+#endif /* WOLFSSL_S32K3_RSA */
 
 #ifdef __cplusplus
 }

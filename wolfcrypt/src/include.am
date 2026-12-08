@@ -126,6 +126,7 @@ EXTRA_DIST += wolfcrypt/src/port/ti/ti-aes.c \
               wolfcrypt/src/port/nxp/s32k3_hse/hse_provision.c \
               wolfcrypt/src/port/nxp/s32k3_hse/hse_rng.c \
               wolfcrypt/src/port/nxp/s32k3_hse/hse_rng_api.c \
+              wolfcrypt/src/port/nxp/s32k3_hse/hse_rsa.c \
               wolfcrypt/src/port/nxp/s32k3_hse/hse_util.c \
               wolfcrypt/src/port/atmel/README.md \
               wolfcrypt/src/port/xilinx/xil-sha3.c \

@@ -29,7 +29,8 @@
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 
 #if defined(WOLF_CRYPTO_CB) && defined(WOLF_CRYPTO_CB_SETKEY) && \
-    (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_ECC))
+    (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_ECC) || \
+     (!defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)))
 
 int wc_S32K3_CryptoCb_SetKey(int devId, wc_CryptoInfo* info)
 {
@@ -143,12 +144,52 @@ int wc_S32K3_CryptoCb_SetKey(int devId, wc_CryptoInfo* info)
             return ret;
         }
 #endif
+#if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
+#ifndef WOLFSSL_RSA_PUBLIC_ONLY
+        case WC_SETKEY_RSA_PRIV:
+#endif
+        case WC_SETKEY_RSA_PUB:
+        {
+            int     ret;
+            int8_t  channel;
+            RsaKey* rsaObj = (RsaKey*)info->setkey.obj;
+            RsaKey* rsaTmp = (RsaKey*)info->setkey.key;
+
+            if (rsaObj == NULL || rsaTmp == NULL) {
+                return BAD_FUNC_ARG;
+            }
+            if (rsaObj->idLen != WC_HSE_ID_MIN_LEN) {
+                return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+            }
+            if (wc_HSE_Init() == 0U) {
+                return WC_HW_E;
+            }
+            ret = wc_MU_AcquireChannel(rsaObj->id[WC_HSE_ID_MU],
+                                       WC_HSE_CHANNEL_ANY, &channel);
+            if (ret != 0) {
+                return ret;
+            }
+#ifndef WOLFSSL_RSA_PUBLIC_ONLY
+            if (info->setkey.type == WC_SETKEY_RSA_PRIV) {
+                ret = wc_S32K3_RsaSetKey_Priv_ex(rsaObj, rsaTmp,
+                                                 info->setkey.keySz, channel);
+            }
+            else
+#endif
+            {
+                ret = wc_S32K3_RsaSetKey_Pub_ex(rsaObj, rsaTmp,
+                                                info->setkey.keySz, channel);
+            }
+            wc_MU_ReleaseChannel(rsaObj->id[WC_HSE_ID_MU], channel);
+            return ret;
+        }
+#endif
         default:
             return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
     }
 }
 
-#endif /* WOLF_CRYPTO_CB && WOLF_CRYPTO_CB_SETKEY && (AES || ECC) */
+#endif /* WOLF_CRYPTO_CB && WOLF_CRYPTO_CB_SETKEY && (AES || ECC || RSA) */
 
 #if defined(WOLF_CRYPTO_CB) && defined(WOLF_CRYPTO_CB_EXPORT_KEY)
 
@@ -199,6 +240,49 @@ int wc_S32K3_CryptoCb_ExportKey(wc_CryptoInfo* info)
         return 0;
     }
 #endif /* HAVE_ECC && WOLFSSL_S32K3_ECC */
+
+#if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
+    if (info->export_key.type == WC_PK_TYPE_RSA) {
+        RsaKey*  obj = (RsaKey*)info->export_key.obj;
+        RsaKey*  out = (RsaKey*)info->export_key.out;
+        int      ret;
+        int8_t   channel;
+        uint32_t hseRsp;
+
+        if (obj == NULL || out == NULL) {
+            return BAD_FUNC_ARG;
+        }
+        if (obj->idLen != WC_HSE_ID_MIN_LEN) {
+            return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+        }
+        /* If public n/e are already populated in RAM (from SetKey or keygen),
+         * fall back to software export so non-EXPORTABLE slots still flatten
+         * without an unnecessary HSE EXPORT_KEY round trip. */
+        if (!mp_iszero(&obj->n) && !mp_iszero(&obj->e)) {
+            return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+        }
+        if (wc_HSE_Init() == 0U) {
+            return WC_HW_E;
+        }
+        ret = wc_s32k3_rsa_ensure_ctx(obj);
+        if (ret != 0) {
+            return ret;
+        }
+        ret = wc_MU_AcquireChannel(obj->id[WC_HSE_ID_MU],
+                                   WC_HSE_CHANNEL_ANY, &channel);
+        if (ret != 0) {
+            return ret;
+        }
+        hseRsp = wc_HSE_ExportRsaPublicKey_ex(
+            (wc_HSE_Context_t*)obj->devCtx, obj->id[WC_HSE_ID_MU], channel,
+            out, obj->heap);
+        wc_MU_ReleaseChannel(obj->id[WC_HSE_ID_MU], channel);
+        if (hseRsp != WC_HSE_SRV_RSP_OK) {
+            return (hseRsp == WC_HSE_SRV_RSP_TIMEOUT) ? WC_TIMEOUT_E : WC_HW_E;
+        }
+        return 0;
+    }
+#endif /* !NO_RSA && WOLFSSL_S32K3_RSA */
 
     return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
 }

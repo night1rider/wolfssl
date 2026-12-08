@@ -224,21 +224,26 @@ enum WcHashAllocHse {
 #endif
 
 #if defined(WOLF_CRYPTO_CB_SETKEY) && \
-    (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_ECC))
-    /* SetKey callback (AES & ECC): AES RAM IMPORT sets SW_KEY & returns
-     * CRYPTOCB_UNAVAILABLE; ECC IMPORT loads HSE slot & populates pubkey
-     * (+ priv/SW_KEY under KEEP_SW_PRIV); SKIP_IMPORT validates bitlen, curve,
-     * and keyType. Errors: BAD_FUNC_ARG, MEMORY_E, ECC_BAD_ARG_E, MP_VAL,
-     * acq err, WC_HW_E, or WC_TIMEOUT_E. */
+    (defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_ECC) || \
+     (!defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)))
+    /* SetKey callback (AES, ECC, RSA): AES RAM IMPORT sets SW_KEY & returns
+     * CRYPTOCB_UNAVAILABLE; ECC IMPORT loads RAM slot & populates pubkey
+     * (+ priv/SW_KEY under KEEP_SW_PRIV); RSA IMPORT loads HSE slot and copies
+     * n/e into obj; SKIP_IMPORT validates keyType and bitlen (plus curve for
+     * ECC) and populates public components from HSE. Errors: BAD_FUNC_ARG,
+     * MEMORY_E, ECC_BAD_ARG_E, WC_KEY_SIZE_E, MP_VAL, acq/HW/TIMEOUT. */
     WC_HSE_API int wc_S32K3_CryptoCb_SetKey(int devId, wc_CryptoInfo* info);
     #define WC_S32_CRYPTOCB_SETKEY wc_S32K3_CryptoCb_SetKey
 #endif
 
 #if defined(WOLF_CRYPTO_CB_EXPORT_KEY)
     /* ExportKey callback: exports public key from HSE slot for HSE-bound ECC
-     * keys (private scalar export rejected by wolfCrypt). Returns 0,
-     * CRYPTOCB_UNAVAILABLE (no 7B id, SW_KEY set, or type != ECDSA_SIGN),
-     * BAD_FUNC_ARG, MEMORY_E, acq err, WC_HW_E, or WC_TIMEOUT_E. */
+     * (WC_PK_TYPE_ECDSA_SIGN) and RSA (WC_PK_TYPE_RSA; returns
+     * CRYPTOCB_UNAVAILABLE if n/e are already populated in RAM so software
+     * export works without EXPORTABLE; otherwise auto-binds devCtx if unset
+     * and exports n/e only with type = RSA_PUBLIC; private components never
+     * leave HSE, so wc_RsaExportKey sees 0-byte d/p/q). Returns 0,
+     * CRYPTOCB_UNAVAILABLE, BAD_FUNC_ARG, MEMORY_E, acq/HW/TIMEOUT. */
     WC_HSE_API int wc_S32K3_CryptoCb_ExportKey(wc_CryptoInfo* info);
     #define WC_S32_CRYPTOCB_EXPORT_KEY wc_S32K3_CryptoCb_ExportKey
 #endif
@@ -343,13 +348,18 @@ enum WcHashAllocHse {
 #endif
 
 /* Public Key (ECC / RSA) CryptoCB dispatcher and ECC entry points. */
-#if defined(WOLFSSL_S32K3_ECC) || defined(WOLFSSL_S32K3_RSA)
+#if defined(WOLFSSL_S32K3_ECC) || \
+    (!defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA))
     #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
-        /* PK CryptoCB (ECC keygen, ECDSA sign/verify, ECDH, ECC get-size /
-         * get-sig-size). Fails closed (MISSING_KEY/WC_HW_E/ECC_CURVE_OID_E) on
-         * HSE-only keys. Returns 0, CRYPTOCB_UNAVAILABLE, BAD_FUNC_ARG,
-         * BUFFER_E, ECC_BAD_ARG_E, ECC_CURVE_OID_E, MP_VAL, NOT_COMPILED_IN,
-         * MISSING_KEY, MEMORY_E, acq/HW/TO, or SW keygen/RNG errors. */
+        /* PK CryptoCB (ECC keygen/sign/verify/ECDH/get-size/get-sig-size, RSA
+         * keygen/raw modexp/get-size; declines WC_PK_TYPE_RSA_PKCS so
+         * wolfCrypt performs PKCS#1 v1.5/OAEP/PSS padding; range-checks raw
+         * RSA inputs against key->n when populated and > 1 on decrypt). Fails
+         * closed on HSE-only ECC keys and on RSA private ops with empty SW d
+         * when RSA sign offload is disabled (MISSING_KEY). Returns 0,
+         * CRYPTOCB_UNAVAILABLE, BAD_FUNC_ARG, BUFFER_E, ECC_BAD_ARG_E,
+         * ECC_CURVE_OID_E, WC_KEY_SIZE_E, RSA_OUT_OF_RANGE_E, MP_VAL,
+         * NOT_COMPILED_IN, MISSING_KEY, MEMORY_E, acq/HW/TO, or SW keygen. */
         WC_HSE_API int wc_S32K3_CryptoCb_Pk(wc_CryptoInfo* info);
         #define WC_S32_CRYPTOCB_PK wc_S32K3_CryptoCb_Pk
     #endif
@@ -388,7 +398,44 @@ enum WcHashAllocHse {
                                                      int8_t channel);
         #endif
     #endif
-#endif
+#endif /* WOLFSSL_S32K3_ECC */
+
+#if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
+    #ifdef __cplusplus
+        }  /* extern "C" */
+    #endif
+    #include <wolfssl/wolfcrypt/rsa.h>
+    #ifdef __cplusplus
+        extern "C" {
+    #endif
+    #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
+        /* Pre-hashed RSASSA-PKCS1-v1.5 verify wrappers (require VERIFY flag;
+         * acquire channel on key->id[MU] for non-_ex; decline INVALID_DEVID so
+         * wc_FreeRsaKey always runs the CryptoCB FREE hook to release devCtx).
+         * hashLen must be 20, 28, 32, 48, or 64 bytes (verifies standard
+         * non-truncated SHA-1/SHA-2 DigestInfo encodings only). Always set
+         * *result = 0 on entry (when non-NULL); return 0 with *result = 1 on
+         * match, or SIG_VERIFY_E with *result = 0 on VERIFY_FAILED. Errors:
+         * BAD_FUNC_ARG (NULL/zero args or unsupported hashLen),
+         * CRYPTOCB_UNAVAILABLE (INVALID_DEVID or idLen != 7), MEMORY_E,
+         * acq/HW/TIMEOUT. */
+        WC_HSE_API int wc_s32k3_rsa_verify_wrapper(const byte* sig,
+                                                   word32 sigLen,
+                                                   const byte* hash,
+                                                   word32 hashLen, RsaKey* key,
+                                                   int* result);
+        WC_HSE_API int wc_s32k3_rsa_verify_wrapper_ex(const byte* sig,
+                                                      word32 sigLen,
+                                                      const byte* hash,
+                                                      word32 hashLen,
+                                                      RsaKey* key, int* result,
+                                                      int8_t channel);
+        /* Best-effort erase of IMPORTed RAM RSA slot (NVM and SKIP_IMPORT
+         * slots untouched; call wc_HSE_EraseKey() explicitly for NVM) & free
+         * devCtx. Returns BAD_FUNC_ARG if key is NULL, otherwise 0. */
+        WC_HSE_API int wc_s32k3_rsa_free_ctx(RsaKey* key);
+    #endif
+#endif /* !NO_RSA && WOLFSSL_S32K3_RSA */
 
 #ifdef __cplusplus
 }

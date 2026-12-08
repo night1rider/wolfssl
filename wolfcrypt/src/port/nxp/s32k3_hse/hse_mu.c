@@ -1353,7 +1353,7 @@ uint32_t wc_HSE_ImportStreamContext(uint8_t streamId,
 #endif /* WOLFSSL_S32K3_SHA || WOLFSSL_S32K3_CMAC */
 
 #if defined(WOLFSSL_S32K3_AES) || defined(WOLFSSL_S32K3_CMAC) || \
-    defined(WOLFSSL_S32K3_ECC)
+    defined(WOLFSSL_S32K3_ECC) || defined(WOLFSSL_S32K3_RSA)
 /* =============================================================================
  *  Key Management Helpers
  * ===========================================================================*/
@@ -1511,7 +1511,7 @@ uint32_t wc_HSE_GetKeyBitLen(uint32_t keyHandle, uint16_t* pKeyBitLen)
     wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
     return ret;
 }
-#endif /* WOLFSSL_S32K3_AES || WOLFSSL_S32K3_CMAC || WOLFSSL_S32K3_ECC */
+#endif /* AES || CMAC || ECC || RSA */
 
 #if defined(WOLFSSL_S32K3_ECC) || defined(WOLFSSL_S32K3_RSA)
 WC_HSE_LOCAL int wc_HSE_HashLenToAlgo(word32 hashLen, uint8_t* hseAlgo)

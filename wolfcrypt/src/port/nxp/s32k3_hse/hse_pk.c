@@ -19,7 +19,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1335, USA
  */
 
-/* S32K3 HSE public-key CryptoCB dispatcher (ECC / ECDH). */
+/* S32K3 HSE public-key CryptoCB dispatcher (ECC / ECDH / RSA). */
 
 #include <wolfssl/wolfcrypt/libwolfssl_sources.h>
 
@@ -29,7 +29,8 @@
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 
 #if defined(WOLF_CRYPTO_CB) && \
-    (defined(WOLFSSL_S32K3_ECC) || defined(WOLFSSL_S32K3_RSA))
+    (defined(WOLFSSL_S32K3_ECC) || \
+     (!defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)))
 
 #ifdef WOLFSSL_S32K3_ECC
 static int wc_s32k3_pk_ecc_get_size_key(const ecc_key* key, int* keySizeOut)
@@ -92,6 +93,131 @@ static int wc_s32k3_pk_ecc_get_size_key(const ecc_key* key, int* keySizeOut)
     return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
 }
 #endif /* WOLFSSL_S32K3_ECC */
+
+#if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
+static int wc_s32k3_pk_rsa_get_size(wc_CryptoInfo* info)
+{
+    const RsaKey*   key = info->pk.rsa_get_size.key;
+    wc_hseKeyInfo_t keyInfo;
+    uint32_t        keyHandle;
+    uint32_t        hseRsp;
+    int8_t          channel;
+    int             nSz;
+    int             ret;
+
+    if (key == NULL || info->pk.rsa_get_size.keySize == NULL) {
+        return BAD_FUNC_ARG;
+    }
+    if (key->idLen != WC_HSE_ID_MIN_LEN) {
+        return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+    }
+    nSz = mp_unsigned_bin_size(&key->n);
+    if (nSz > 0) {
+        *info->pk.rsa_get_size.keySize = nSz;
+        return 0;
+    }
+    if (wc_HSE_Init() == 0U) {
+        return WC_HW_E;
+    }
+    if (key->devCtx != NULL) {
+        keyHandle = wc_hse_context_get_keyhandle(
+            (const wc_HSE_Context_t*)key->devCtx);
+    }
+    else {
+        keyHandle = WC_HSE_KEY_HANDLE(key->id[WC_HSE_ID_CATALOG],
+                                      key->id[WC_HSE_ID_GROUP],
+                                      key->id[WC_HSE_ID_SLOT]);
+    }
+    ret = wc_MU_AcquireChannel(key->id[WC_HSE_ID_MU], WC_HSE_CHANNEL_ANY,
+                               &channel);
+    if (ret != 0) {
+        return ret;
+    }
+    hseRsp = wc_HSE_GetKeyInfo_ex(key->id[WC_HSE_ID_MU], channel, keyHandle,
+                                  &keyInfo, key->heap);
+    wc_MU_ReleaseChannel(key->id[WC_HSE_ID_MU], channel);
+    if (hseRsp != WC_HSE_SRV_RSP_OK) {
+        return (hseRsp == WC_HSE_SRV_RSP_TIMEOUT) ? WC_TIMEOUT_E : WC_HW_E;
+    }
+    if (keyInfo.keyBitLen == 0U ||
+        (keyInfo.keyType != WC_HSE_KEY_TYPE_RSA_PAIR &&
+         keyInfo.keyType != WC_HSE_KEY_TYPE_RSA_PUB)) {
+        return BAD_FUNC_ARG;
+    }
+    *info->pk.rsa_get_size.keySize = (int)((keyInfo.keyBitLen + 7U) / 8U);
+    return 0;
+}
+
+static int wc_s32k3_pk_rsa_op(wc_CryptoInfo* info)
+{
+    RsaKey* key  = info->pk.rsa.key;
+    int     type = info->pk.rsa.type;
+#if defined(WC_S32_CRYPTOCB_RSA_VERIFY) || defined(WC_S32_CRYPTOCB_RSA_SIGN)
+    int8_t  channel;
+#endif
+    int     ret  = WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+
+    if (key == NULL || info->pk.rsa.in == NULL ||
+        info->pk.rsa.out == NULL || info->pk.rsa.outLen == NULL) {
+        return BAD_FUNC_ARG;
+    }
+    if (key->idLen != WC_HSE_ID_MIN_LEN) {
+        return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+    }
+
+    if (type == RSA_PUBLIC_DECRYPT || type == RSA_PUBLIC_ENCRYPT) {
+#ifdef WC_S32_CRYPTOCB_RSA_VERIFY
+        if (wc_HSE_Init() == 0U) {
+            return WC_HW_E;
+        }
+        ret = wc_s32k3_rsa_check_in(info->pk.rsa.in, info->pk.rsa.inLen, key,
+                                    type);
+        if (ret != 0) {
+            return ret;
+        }
+        ret = wc_MU_AcquireChannel(key->id[WC_HSE_ID_MU], WC_HSE_CHANNEL_ANY,
+                                   &channel);
+        if (ret != 0) {
+            return ret;
+        }
+        ret = wc_s32k3_rsa_public_decrypt_wrapper_ex(
+            info->pk.rsa.in, info->pk.rsa.inLen, info->pk.rsa.out,
+            info->pk.rsa.outLen, key, channel);
+        wc_MU_ReleaseChannel(key->id[WC_HSE_ID_MU], channel);
+#endif
+    }
+    else if (type == RSA_PRIVATE_ENCRYPT || type == RSA_PRIVATE_DECRYPT) {
+#ifdef WC_S32_CRYPTOCB_RSA_SIGN
+        if (wc_HSE_Init() == 0U) {
+            return WC_HW_E;
+        }
+        ret = wc_s32k3_rsa_check_in(info->pk.rsa.in, info->pk.rsa.inLen, key,
+                                    type);
+        if (ret != 0) {
+            return ret;
+        }
+        ret = wc_MU_AcquireChannel(key->id[WC_HSE_ID_MU], WC_HSE_CHANNEL_ANY,
+                                   &channel);
+        if (ret != 0) {
+            return ret;
+        }
+        ret = wc_s32k3_rsa_private_encrypt_wrapper_ex(
+            info->pk.rsa.in, info->pk.rsa.inLen, info->pk.rsa.out,
+            info->pk.rsa.outLen, key, channel);
+        wc_MU_ReleaseChannel(key->id[WC_HSE_ID_MU], channel);
+#elif !defined(WOLFSSL_RSA_PUBLIC_ONLY)
+        /* Fail closed on HSE-bound keys whose SW private exponent was cleared
+         * so wolfCrypt never runs mp_exptmod(..., d=0, n) -> bogus sig 1. */
+        if (mp_iszero(&key->d)) {
+            return MISSING_KEY;
+        }
+#else
+        return MISSING_KEY;
+#endif
+    }
+    return ret;
+}
+#endif /* !NO_RSA && WOLFSSL_S32K3_RSA */
 
 int wc_S32K3_CryptoCb_Pk(wc_CryptoInfo* info)
 {
@@ -263,6 +389,34 @@ int wc_S32K3_CryptoCb_Pk(wc_CryptoInfo* info)
             break;
         }
 #endif /* WOLFSSL_S32K3_ECC */
+#if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
+#if defined(WOLFSSL_KEY_GEN) && !defined(WOLFSSL_RSA_PUBLIC_ONLY)
+        case WC_PK_TYPE_RSA_KEYGEN:
+        {
+            RsaKey* key = info->pk.rsakg.key;
+
+            if (key == NULL) {
+                return BAD_FUNC_ARG;
+            }
+            if (key->idLen != WC_HSE_ID_MIN_LEN) {
+                return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+            }
+            if (wc_HSE_Init() == 0U) {
+                return WC_HW_E;
+            }
+            ret = wc_s32k3_rsa_keygen_ex(info->pk.rsakg.rng, key,
+                                         info->pk.rsakg.size,
+                                         info->pk.rsakg.e);
+            break;
+        }
+#endif /* WOLFSSL_KEY_GEN && !WOLFSSL_RSA_PUBLIC_ONLY */
+        case WC_PK_TYPE_RSA_GET_SIZE:
+            ret = wc_s32k3_pk_rsa_get_size(info);
+            break;
+        case WC_PK_TYPE_RSA:
+            ret = wc_s32k3_pk_rsa_op(info);
+            break;
+#endif /* !NO_RSA && WOLFSSL_S32K3_RSA */
         default:
             ret = WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
             break;

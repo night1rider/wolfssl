@@ -267,6 +267,12 @@ int wc_S32K3_CryptoCb_Free(wc_CryptoInfo* info)
         (void)wc_s32k3_ecc_free_ctx((ecc_key*)info->free.obj);
     }
 #endif
+#if !defined(NO_RSA) && defined(WOLFSSL_S32K3_RSA)
+    if (info->free.algo == WC_ALGO_TYPE_PK &&
+        info->free.type == WC_PK_TYPE_RSA) {
+        (void)wc_s32k3_rsa_free_ctx((RsaKey*)info->free.obj);
+    }
+#endif
     return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
 }
 #endif
