@@ -161,18 +161,39 @@
     #undef WOLFSSL_S32K3_AES
 #endif
 
+/* =============================================================================
+ * HSE DMA Window and _native Entry Points
+ * =============================================================================
+ * Define both of these in user_settings.h to opt in:
+ *   #define WC_HSE_DMA_REACHABLE_BASE  <first HSE-reachable address>
+ *   #define WC_HSE_DMA_REACHABLE_END   <one past last HSE-reachable address>
+ *
+ * When both are defined, WC_HSE_ZERO_COPY_ENABLED enables wc_HSE_CanDma() and
+ * true zero-copy DMA via *_native[_ex] (and auto-dispatch from the standard
+ * HAL / CryptoCB paths) whenever caller buffers lie inside [BASE, END) (and
+ * are 32B-aligned in MT builds when cache management is on). Callers must keep
+ * DMA-eligible buffers live until the call completes (or drains on timeout).
+ */
+#if defined(WC_HSE_DMA_REACHABLE_BASE) && defined(WC_HSE_DMA_REACHABLE_END)
+    #undef  WC_HSE_ZERO_COPY_ENABLED
+    #define WC_HSE_ZERO_COPY_ENABLED
+#elif defined(WC_HSE_ZERO_COPY_ENABLED)
+    #error "WC_HSE_ZERO_COPY_ENABLED requires both DMA_REACHABLE_BASE and _END"
+#endif
+
 /* Reject SHA + WC_HSE_NO_ALLOC: streaming SHA allocates devCtx and bounces
  * port-owned outputs (hashLen, stream context) for timeout safety. */
 #if defined(WOLFSSL_S32K3_SHA) && defined(WC_HSE_NO_ALLOC)
     #error "WOLFSSL_S32K3_SHA is incompatible with WC_HSE_NO_ALLOC"
 #endif
 
-/* Reject AES + WC_HSE_NO_ALLOC under strict 32B cache alignment (MT + cache):
- * 16B IV/AES-128 keys and GCM tags cannot DMA in place without bounce. */
+/* Reject AES + WC_HSE_NO_ALLOC without zero-copy and disabled cache mgmt:
+ * bounce paths are compiled out, and strict 32B cache alignment rejects
+ * 16B IVs, AES-128 keys, and <=16B GCM tags in place. */
 #if defined(WOLFSSL_S32K3_AES) && defined(WC_HSE_NO_ALLOC) && \
-    !defined(WC_HSE_SINGLE_THREADED) && \
-    !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT)
-    #error "WOLFSSL_S32K3_AES + WC_HSE_NO_ALLOC needs ST or no-cache"
+    (!defined(WC_HSE_ZERO_COPY_ENABLED) || \
+     !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT))
+    #error "WOLFSSL_S32K3_AES + WC_HSE_NO_ALLOC needs ZC and no-cache"
 #endif
 
 /* Auto-enable All Algorithms (if none explicitly enabled) */
@@ -186,8 +207,9 @@
     #endif
     #if !defined(WOLFSSL_S32K3_AES) && !defined(NO_AES) && \
         !defined(WOLFSSL_NO_AES_KEY_SET_CHECK) && \
-        !(defined(WC_HSE_NO_ALLOC) && !defined(WC_HSE_SINGLE_THREADED) && \
-          !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT))
+        !(defined(WC_HSE_NO_ALLOC) && \
+          (!defined(WC_HSE_ZERO_COPY_ENABLED) || \
+           !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT)))
         #define WOLFSSL_S32K3_AES
     #endif
     #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
@@ -241,26 +263,6 @@
     #endif
 #endif
 
-/* =============================================================================
- * HSE DMA Window and _native Entry Points
- * =============================================================================
- * Define both of these in user_settings.h to opt in:
- *   #define WC_HSE_DMA_REACHABLE_BASE  <first HSE-reachable address>
- *   #define WC_HSE_DMA_REACHABLE_END   <one past last HSE-reachable address>
- *
- * When both are defined, WC_HSE_ZERO_COPY_ENABLED enables wc_HSE_CanDma() and
- * true zero-copy DMA via *_native[_ex] (and auto-dispatch from the standard
- * HAL / CryptoCB paths) whenever caller buffers lie inside [BASE, END) (and
- * are 32B-aligned in MT builds when cache management is on). Callers must keep
- * DMA-eligible buffers live until the call completes (or drains on timeout).
- */
-#if defined(WC_HSE_DMA_REACHABLE_BASE) && defined(WC_HSE_DMA_REACHABLE_END)
-    #undef  WC_HSE_ZERO_COPY_ENABLED
-    #define WC_HSE_ZERO_COPY_ENABLED
-#elif defined(WC_HSE_ZERO_COPY_ENABLED)
-    #error "WC_HSE_ZERO_COPY_ENABLED requires both DMA_REACHABLE_BASE and _END"
-#endif
-
 /* RTC support (macro-only; prototypes live in s32k3_hse_port.h). Enables
  * WOLFSSL_USER_CURRTIME for benchmarks; does NOT auto-wire XTIME because the
  * 32-bit RTC is an uptime counter (~37.3 h wrap), not calendar time. */
@@ -284,7 +286,8 @@
     #undef WC_TEST_FORMAT_KEY_CATALOGS
     #define WC_TEST_FORMAT_KEY_CATALOGS
 
-    #if defined(FREERTOS) && !defined(WC_HSE_TEST_CATALOG_COMPACT)
+    #if defined(FREERTOS) && !defined(WC_HSE_TEST_CATALOG_COMPACT) && \
+        !defined(WC_HSE_NO_TEST_CATALOG_COMPACT)
         #define WC_HSE_TEST_CATALOG_COMPACT
     #endif
 
@@ -312,7 +315,7 @@
     #endif
     #ifndef WC_TEST_AES_ECB_ID
         #define WC_TEST_AES_ECB_ID \
-            { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
+            { WC_HSE_TEST_CATALOG_RAM, (0 + WC_TEST_RAM_SHE_OFFSET), 2, 0, \
               WC_HSE_TEST_FLAGS_ALL_OPS, WC_HSE_TEST_FLAGS_HI_NONE, 0 }
     #endif
 #endif

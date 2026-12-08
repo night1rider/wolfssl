@@ -650,7 +650,9 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
     #define WC_HSE_RAM_AES_128_KEY_CATALOG      HSE_KEY_CATALOG_ID_RAM
 #endif
 #ifndef WC_HSE_RAM_AES_128_KEY_GROUP
-    #ifdef WC_HSE_TEST_CATALOG_COMPACT
+    #ifdef WC_HSE_RAM_CATALOG_EXTRA_ENTRIES
+        #error "Define WC_HSE_RAM_AES_128_KEY_GROUP with EXTRA_ENTRIES"
+    #elif defined(WC_HSE_TEST_CATALOG_COMPACT)
         #define WC_HSE_RAM_AES_128_KEY_GROUP    (2 + WC_HSE_RAM_SHE_GROUPS)
     #else
         #define WC_HSE_RAM_AES_128_KEY_GROUP    (9 + WC_HSE_RAM_SHE_GROUPS)

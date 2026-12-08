@@ -258,8 +258,8 @@ enum WcHashAllocHse {
         WC_HSE_API int wc_S32K3_AesSetKey_HSE_ex(Aes* aes, const byte* key,
                                                  word32 keylen, const byte* iv,
                                                  int8_t channel);
-        /* Best-effort erase of HSE RAM slot for IMPORT (SKIP_IMPORT untouched)
-         * & free devCtx. Returns BAD_FUNC_ARG if aes is NULL, otherwise 0. */
+        /* Release aes->devCtx while preserving the HSE key slot (call
+         * wc_HSE_EraseKey to scrub). Returns BAD_FUNC_ARG if aes is NULL. */
         WC_HSE_API int wc_s32k3_aes_free(Aes* aes);
     #endif
 #else

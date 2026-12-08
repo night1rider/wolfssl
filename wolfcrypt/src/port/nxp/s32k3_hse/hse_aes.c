@@ -475,8 +475,15 @@ static int wc_HSE_AesCanZeroCopy(const uint8_t *pIV, const uint8_t *pInput,
         !wc_HSE_CanDma(pOutput, inputLen)) {
         return 0;
     }
-    if (pIV != NULL && !wc_HSE_CanDma(pIV, WC_AES_BLOCK_SIZE)) {
+    if (pIV != NULL) {
+#ifdef WC_HSE_STRICT_CACHE_ALIGN
+        /* 16B IV cannot satisfy 32B cache-line alignment; bounce. */
         return 0;
+#else
+        if (!wc_HSE_CanDma(pIV, WC_AES_BLOCK_SIZE)) {
+            return 0;
+        }
+#endif
     }
     return 1;
 }
@@ -509,9 +516,11 @@ static uint32_t wc_HSE_AesNative(wc_HSE_Context_t* hseCtx, uint8_t muInstance,
     wc_HSE_FillAesReq(srvDesc, wc_hse_context_get_keyhandle(hseCtx), mode,
                       cipherDir, pIV, pInput, inputLen, pOutput);
 
+#ifndef WC_HSE_STRICT_CACHE_ALIGN
     if (pIV != NULL) {
         WC_HSE_CACHE_CLEAN(pIV, WC_AES_BLOCK_SIZE);
     }
+#endif
     WC_HSE_CACHE_CLEAN(pInput, inputLen);
     WC_HSE_CACHE_CLEAN(pOutput, inputLen);
 
@@ -1447,6 +1456,7 @@ uint32_t wc_HSE_AEAD_Start_alloc_ex(wc_HSE_Context_t* hseCtx,
     if (response != WC_HSE_SRV_RSP_OK) {
         return response;
     }
+    s_aeadStreamDir[muInstance][streamId] = 0U;
 
     segSizes[0] = ivLen;
     segSizes[1] = aadLen;
@@ -1537,6 +1547,7 @@ uint32_t wc_HSE_AEAD_Start_native_ex(wc_HSE_Context_t* hseCtx,
     if (response != WC_HSE_SRV_RSP_OK) {
         return response;
     }
+    s_aeadStreamDir[muInstance][streamId] = 0U;
     if (!wc_HSE_CanDma(pIV, ivLen) ||
         (aadLen > 0U && !wc_HSE_CanDma(pAAD, aadLen))) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
@@ -1619,6 +1630,7 @@ uint32_t wc_HSE_AEAD_Start_ex(wc_HSE_Context_t* hseCtx, uint8_t muInstance,
     if (response != WC_HSE_SRV_RSP_OK) {
         return response;
     }
+    s_aeadStreamDir[muInstance][streamId] = 0U;
 #ifdef WC_HSE_ZERO_COPY_ENABLED
     if (wc_HSE_CanDma(pIV, ivLen) &&
         (aadLen == 0U || wc_HSE_CanDma(pAAD, aadLen))) {

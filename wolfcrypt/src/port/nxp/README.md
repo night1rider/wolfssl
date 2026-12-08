@@ -1096,8 +1096,10 @@ wc_AesSetKey(&aes, NULL, 16, iv, AES_ENCRYPTION); /* CBC, ECB, or 1-shot GCM */
     wolfCrypt also builds a software schedule for non-offloaded modes (CTR,
     CCM, CFB, OFB, AES-192, `WOLFSSL_AESGCM_STREAM`, GCM AAD
     `> WC_HSE_AEAD_CHUNK_SIZE`, or non-standard GCM tag lengths under
-    `WC_AES_GCM_ALLOW_NONSTANDARD_TAG_LENGTH`). Re-keying an `IMPORT` object to
-    AES-192 performs a best-effort erase of its prior RAM slot. Direct
+    `WC_AES_GCM_ALLOW_NONSTANDARD_TAG_LENGTH`). Re-keying an `IMPORT` object
+    to AES-192 via `wc_AesSetKey()` detaches `devCtx` and falls back to
+    software while preserving the HSE RAM slot until overwritten or explicitly
+    erased. Direct
     `wc_S32K3_AesSetKey_HSE[_ex]()` wipes all prior software key state
     (`key`, `devKey`, `tmp`, `left`, `gcm`, streaming-GCM state, `tagLen`, and
     `WC_HSE_CTRL_SW_KEY`) before touching HSE, leaving the object HSE-only
@@ -1105,18 +1107,21 @@ wc_AesSetKey(&aes, NULL, 16, iv, AES_ENCRYPTION); /* CBC, ECB, or 1-shot GCM */
     GCM AAD `> WC_HSE_AEAD_CHUNK_SIZE` returns `BAD_LENGTH_E`, non-standard tag
     lengths return `BAD_FUNC_ARG`; use `wc_AesSetKey()` when software fallback
     is needed). Passing AES-192 to `wc_S32K3_AesSetKey_HSE[_ex]()` on an
-    `IMPORT` object erases any prior RAM slot, frees `devCtx`, sets
-    `keylen = 0`, and returns `CRYPTOCB_UNAVAILABLE` (leaving the object
-    unkeyed). Use distinct RAM slots per live
+    `IMPORT` object performs a best-effort erase of any prior RAM slot, frees
+    `devCtx`, sets `keylen = 0`, and returns `CRYPTOCB_UNAVAILABLE` (leaving
+    the object unkeyed). Use distinct RAM slots per live
     `IMPORT` object (sharing a slot overwrites it on import); `wc_AesFree()` /
-    `wc_s32k3_aes_free()` performs a best-effort erase of the HSE RAM slot
-    (skipped if HSE is uninitialized, channel acquisition fails, or
-    `wc_HSE_EraseKey_ex()` errors; call `wc_HSE_EraseKey_ex()` explicitly when
-    guaranteed scrubbing is required) and releases `devCtx`.
-  - `WC_HSE_CTRL_SKIP_IMPORT` (`0x01`): binds a pre-provisioned HSE slot without
-    importing or building a software schedule (caller `key` bytes are ignored;
-    slot bit length is validated via `wc_HSE_GetKeyBitLen_ex` and must be 128
-    or 256). Always verify `wc_S32K3_CryptoCb_RegisterDevice()` succeeded and
+    `wc_s32k3_aes_free()` releases `devCtx` while preserving the HSE RAM slot
+    so keys persist across object lifetimes (and for subsequent `SKIP_IMPORT`
+    reuse). Call `wc_HSE_EraseKey[_ex]()` explicitly when scrubbing an HSE RAM
+    slot is required.
+  - `WC_HSE_CTRL_SKIP_IMPORT` (`0x01`): binds a pre-provisioned HSE slot in
+    zero HSE calls without importing, querying `GET_KEY_INFO`, or building a
+    software schedule (caller `key` bytes are ignored; requested `keylen` must
+    be 128 or 256 bits, and HSE enforces slot presence, key type, and usage
+    flags when a cipher runs; call `wc_HSE_GetKeyBitLen[_ex]()` explicitly if
+    upfront slot inspection is needed). Always verify
+    `wc_S32K3_CryptoCb_RegisterDevice()` succeeded and
     prefer `wc_AesSetKey(&aes, NULL, keyLen, iv, AES_ENCRYPTION)` or direct
     `wc_S32K3_AesSetKey_HSE(&aes, NULL, keyLen, iv)` (both work for CBC, ECB,
     and one-shot GCM and fail closed if `WOLFSSL_S32_DEVID` is unregistered;
@@ -1149,10 +1154,11 @@ wc_AesSetKey(&aes, NULL, 16, iv, AES_ENCRYPTION); /* CBC, ECB, or 1-shot GCM */
   (including zero-copy `_native` HAL paths; on a multi-chunk decrypt timeout,
   already-completed prefix chunks `out[0..offset)` are zeroized while the
   in-flight chunk stays untouched/HSE-owned until channel reclaim).
-  `WOLFSSL_S32K3_AES` with `WC_HSE_NO_ALLOC` requires either
-  `WC_HSE_SINGLE_THREADED` or `WC_HSE_DISABLE_CACHE_MANAGEMENT` (strict 32B
-  alignment in MT + D-cache builds cannot DMA 16B IVs, AES-128 keys, or GCM
-  tags in place and is rejected at compile time). Note that `WC_HSE_NO_ALLOC`
+  `WOLFSSL_S32K3_AES` with `WC_HSE_NO_ALLOC` requires `WC_HSE_ZERO_COPY_ENABLED`
+  and `WC_HSE_DISABLE_CACHE_MANAGEMENT` (bounce paths are compiled out, and
+  strict 32B cache alignment rejects 16B IVs, AES-128 keys, and <=16B GCM tags
+  in place; incompatible combinations are rejected at compile time). Note that
+  `WC_HSE_NO_ALLOC`
   compiles out payload bounce (`_alloc`) paths, while `WOLFSSL_S32K3_AES` still
   allocates the per-object `devCtx` and small port-owned `hseKeyInfo_t` bounce
   buffers (unlike `WOLFSSL_S32K3_SHA`, which is rejected under `WC_HSE_NO_ALLOC`
@@ -1166,11 +1172,12 @@ wc_AesSetKey(&aes, NULL, 16, iv, AES_ENCRYPTION); /* CBC, ECB, or 1-shot GCM */
   persistent NVM and RAM key catalogs (reformatting existing keys; tables must
   be zero-terminated, HSE-reachable, and valid until completion/reclaim;
   D-cache is cleaned automatically). Define `WC_TEST_FORMAT_KEY_CATALOGS` only
-  for test/demo builds to enable `wc_HSE_TestNvmCatalog`,
-  `wc_HSE_TestRamCatalog` (compact layout selectable via
-  `WC_HSE_TEST_CATALOG_COMPACT`, defaulted under `FREERTOS`),
-  `wc_HSE_FormatTestKeyCatalogs()`, and distinct `WC_TEST_AES_CBC_ID` (slot 0),
-  `WC_TEST_AES_GCM_ID` (slot 1), and `WC_TEST_AES_ECB_ID` (slot 2) presets. Call
+  for test/demo builds to enable `NVM_Catalog` / `RAM_Catalog` (also aliased as
+  `wc_HSE_TestNvmCatalog` / `wc_HSE_TestRamCatalog`; compact layout selectable
+  via `WC_HSE_TEST_CATALOG_COMPACT`, defaulted under `FREERTOS`),
+  `wc_HSE_FormatNvmKeyCatalog()` (aliased as `wc_HSE_FormatTestKeyCatalogs()`),
+  and distinct `WC_TEST_AES_CBC_ID` (slot 0), `WC_TEST_AES_GCM_ID` (slot 1),
+  and `WC_TEST_AES_ECB_ID` (slot 2) presets. Call
   `wc_HSE_MuInit(1)` (or `wc_HSE_MuInit_heap(1, heap)`) once on MU0 to
   persistently activate MU1 in NVM.
 

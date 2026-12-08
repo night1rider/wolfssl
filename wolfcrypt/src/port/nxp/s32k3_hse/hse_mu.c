@@ -1447,7 +1447,7 @@ uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance, int8_t requestedCh,
     srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_KEY_INFO,
                                           muInstance, requestedCh, heap);
     if (srvDesc == NULL) {
-        wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
+        WC_HSE_BUFFER_CLEANUP_EX(hseBuf, segSizes[0], heap);
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
@@ -1464,7 +1464,7 @@ uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance, int8_t requestedCh,
         }
         else {
             wc_HSE_Cleanup_ex(srvDesc, heap);
-            wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
+            WC_HSE_BUFFER_CLEANUP_EX(hseBuf, segSizes[0], heap);
         }
         return response;
     }
@@ -1472,7 +1472,7 @@ uint32_t wc_HSE_GetKeyBitLen_ex(uint8_t muInstance, int8_t requestedCh,
     WC_HSE_CACHE_INVALIDATE(hseBuf, segSizes[0]);
     *pKeyBitLen = keyInfoBuf->keyBitLen;
     wc_HSE_Cleanup_ex(srvDesc, heap);
-    wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
+    WC_HSE_BUFFER_CLEANUP_EX(hseBuf, segSizes[0], heap);
     return response;
 }
 

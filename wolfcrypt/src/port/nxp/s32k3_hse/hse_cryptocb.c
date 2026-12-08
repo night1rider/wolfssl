@@ -118,15 +118,13 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
         case WC_ALGO_TYPE_CIPHER:
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB CIPHER (%d)\r\n", infoArg->cipher.type);
-            ret = WC_S32_CRYPTOCB_AES(infoArg);
-            break;
+            return WC_S32_CRYPTOCB_AES(infoArg);
 #endif
 #ifdef WC_S32_CRYPTOCB_SETKEY
         case WC_ALGO_TYPE_SETKEY:
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB SETKEY (type=%d)\r\n", infoArg->setkey.type);
-            ret = WC_S32_CRYPTOCB_SETKEY(devIdArg, infoArg);
-            break;
+            return WC_S32_CRYPTOCB_SETKEY(devIdArg, infoArg);
 #endif
 #ifdef WC_S32_CRYPTOCB_COPY
         case WC_ALGO_TYPE_COPY:
