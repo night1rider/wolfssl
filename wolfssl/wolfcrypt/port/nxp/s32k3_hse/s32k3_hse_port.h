@@ -366,18 +366,18 @@ enum WcHashAllocHse {
         extern "C" {
     #endif
     #if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
-        /* Best-effort erase of IMPORTed RAM ECC slot (SKIP_IMPORT/NVM
-         * untouched) & free devCtx (matches wc_ecc_free best-effort contract;
-         * call wc_HSE_EraseKey() explicitly if erase status is required).
-         * Returns BAD_FUNC_ARG if key is NULL, otherwise 0. */
+        /* Free host devCtx (preserves HSE key slots; call wc_HSE_EraseKey()
+         * explicitly if a RAM slot must be erased). Returns BAD_FUNC_ARG if
+         * key is NULL, otherwise 0. */
         WC_HSE_API int wc_s32k3_ecc_free_ctx(ecc_key* key);
         #if defined(WC_RETURN_ECDH_HSE_KEY_HANDLE) && \
             defined(HAVE_ECC_DHE) && defined(WOLFSSL_S32K3_ECDH)
         /* Key-handle ECDH (*outlen == 4, target RAM handle in out[0..3]; peer
-         * must share devId & 7B id; declines INVALID_DEVID). Acquires channel
-         * on private_key->id[MU]. Returns 0, BAD_FUNC_ARG, ECC_BAD_ARG_E (if
-         * both dp set & curves differ), MEMORY_E, CRYPTOCB_UNAVAILABLE,
-         * MISSING_KEY, acq err, WC_HW_E, WC_TIMEOUT_E. */
+         * must share active S32K3 devId & 7B id; declines INVALID_DEVID or
+         * foreign devId). Acquires channel on private_key->id[MU]. Returns 0,
+         * BAD_FUNC_ARG, ECC_BAD_ARG_E (if both dp set & curves differ),
+         * MEMORY_E, CRYPTOCB_UNAVAILABLE, MISSING_KEY, acq err, WC_HW_E,
+         * WC_TIMEOUT_E. */
         WC_HSE_API int wc_s32k3_ecc_shared_secret(ecc_key* private_key,
                                                   ecc_key* public_key,
                                                   byte* out, word32* outlen);

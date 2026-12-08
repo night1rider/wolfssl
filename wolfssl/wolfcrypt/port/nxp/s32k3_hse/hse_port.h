@@ -676,6 +676,7 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
     #define WC_HSE_RAM_ECC_PAIR_P256_SLOT       0
 #endif
 
+#ifndef WC_HSE_TEST_CATALOG_COMPACT
 #ifndef WC_HSE_RAM_ECC_PUB_P256_CATALOG
     #define WC_HSE_RAM_ECC_PUB_P256_CATALOG     HSE_KEY_CATALOG_ID_RAM
 #endif
@@ -712,6 +713,7 @@ WC_HSE_API word16 wc_HSE_IdGetFlags(const byte* id);
 #ifndef WC_HSE_RAM_SHARED_SECRET_P521_GROUP
     #define WC_HSE_RAM_SHARED_SECRET_P521_GROUP (8 + WC_HSE_RAM_SHE_GROUPS)
 #endif
+#endif /* !WC_HSE_TEST_CATALOG_COMPACT */
 
 /* Default RAM AES-128 key group (follows TEST_CATALOG_COMPACT; override via
  * WC_HSE_RAM_AES_128_KEY_GROUP when adding extra RAM catalog groups). */
@@ -1932,14 +1934,14 @@ WC_HSE_API uint32_t wc_HSE_LoadEccKeyPair(wc_HSE_Context_t* hseCtx,
  * EccSign treats *sigLen as buffer capacity on input and actual encoded length
  * on output, returning (uint32_t)BUFFER_E if too small (under NO_ASN *sigLen
  * is updated to required 2*keyByteSize; under DER *sigLen is left unchanged,
- * size with wc_ecc_sig_size_calc()). EccVerify always sets
- * *result=0 on entry (when non-NULL), returns OK with *result=1 on valid
- * signature, and returns WC_HSE_SRV_RSP_VERIFY_FAILED with *result=0 on
- * invalid signature (matching AES-GCM decrypt). Returns OK, VERIFY_FAILED,
- * INVALID_PARAM (NULL/size/GET_KEY_INFO/non-canonical DER), NOT_SUPPORTED,
- * (uint32_t)BUFFER_E, (uint32_t)CRYPTOCB_UNAVAILABLE, TIMEOUT, or HSE srv rsp;
- * wrappers acquire on MU0 and return GENERAL_ERROR if uninitialized or
- * (uint32_t)acqRet on acquire failure. */
+ * size with wc_ecc_sig_size_calc()). EccVerify always sets *result=0 on entry
+ * (when non-NULL) and returns OK with *result=1 on valid signature or OK with
+ * *result=0 on invalid signature (callers must check both rsp == OK and
+ * *result == 1). Returns OK, INVALID_PARAM (NULL/size/GET_KEY_INFO/non-
+ * canonical DER), NOT_SUPPORTED, (uint32_t)BUFFER_E,
+ * (uint32_t)CRYPTOCB_UNAVAILABLE, TIMEOUT, or HSE srv rsp; wrappers acquire on
+ * MU0 and return GENERAL_ERROR if uninitialized or (uint32_t)acqRet on acquire
+ * failure. */
 WC_HSE_API uint32_t wc_HSE_EccVerify_ex(wc_HSE_Context_t* hseCtx,
                                         uint8_t muInstance, int8_t requestedCh,
                                         ecc_key* key, const uint8_t *sig,
@@ -2004,12 +2006,12 @@ WC_HSE_API uint32_t wc_HSE_ExportEccPublicKey(wc_HSE_Context_t* hseCtx,
  * ExportEccPublicKey_native treats *pPubKeyLen as capacity in and length out.
  * EccSign_native/EccVerify_native do not query the slot, so curveByteSize must
  * match the slot's coordinate size; Sign requires *pSigRLen & *pSigSLen >=
- * curveByteSize (updated on output); Verify requires == curveByteSize, sets
- * *result=0 on entry (when non-NULL), and returns OK with *result=1 on match
- * or VERIFY_FAILED with *result=0 on invalid signature. Wrappers acquire on
- * MU0. Returns OK, VERIFY_FAILED, INVALID_PARAM, NOT_SUPPORTED,
- * (uint32_t)CRYPTOCB_UNAVAILABLE, TIMEOUT, HSE srv rsp, or wrapper
- * GENERAL_ERROR / (uint32_t)acqRet. */
+ * curveByteSize (updated on output); Verify accepts 1..curveByteSize (buffers
+ * must be >= curveByteSize DMA-aligned), sets *result=0 on entry (when
+ * non-NULL), and returns OK with *result=1 on match or OK with *result=0 on
+ * invalid signature (callers must check both). Wrappers acquire on MU0.
+ * Returns OK, INVALID_PARAM, NOT_SUPPORTED, (uint32_t)CRYPTOCB_UNAVAILABLE,
+ * TIMEOUT, HSE srv rsp, or wrapper GENERAL_ERROR / (uint32_t)acqRet. */
 WC_HSE_API uint32_t wc_HSE_ExportEccPublicKey_native_ex(
     wc_HSE_Context_t* hseCtx, uint8_t muInstance, int8_t requestedCh,
     uint8_t* pPubKey, uint32_t* pPubKeyLen, void* heap);

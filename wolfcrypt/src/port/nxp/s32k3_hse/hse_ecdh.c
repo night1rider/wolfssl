@@ -121,7 +121,7 @@ int wc_s32k3_ecc_shared_secret_ex(ecc_key* private_key, ecc_key* public_key,
         outlen == NULL) {
         return BAD_FUNC_ARG;
     }
-    if (private_key->devId == INVALID_DEVID) {
+    if (!wc_S32K3_IsOwnDevId(private_key->devId)) {
         return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
     }
 
@@ -142,6 +142,12 @@ int wc_s32k3_ecc_shared_secret_ex(ecc_key* private_key, ecc_key* public_key,
     ret = wc_s32k3_ecc_ensure_ctx(public_key);
     if (ret != 0) {
         return ret;
+    }
+    if (((wc_HSE_Context_t*)private_key->devCtx)->hseContextValid ==
+            WC_HSE_ECC_CTX_FAILED ||
+        ((wc_HSE_Context_t*)public_key->devCtx)->hseContextValid ==
+            WC_HSE_ECC_CTX_FAILED) {
+        return WC_HW_E;
     }
 
     secretLen = (uint32_t)(*outlen);
@@ -166,7 +172,7 @@ int wc_s32k3_ecc_shared_secret(ecc_key* private_key, ecc_key* public_key,
     if (private_key == NULL) {
         return BAD_FUNC_ARG;
     }
-    if (private_key->devId == INVALID_DEVID ||
+    if (!wc_S32K3_IsOwnDevId(private_key->devId) ||
         private_key->idLen != WC_HSE_ID_MIN_LEN) {
         return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
     }

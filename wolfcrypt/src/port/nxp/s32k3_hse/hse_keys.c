@@ -180,6 +180,10 @@ int wc_S32K3_CryptoCb_ExportKey(wc_CryptoInfo* info)
         if (ret != 0) {
             return ret;
         }
+        if (((wc_HSE_Context_t*)src->devCtx)->hseContextValid ==
+            WC_HSE_ECC_CTX_FAILED) {
+            return WC_HW_E;
+        }
         ret = wc_MU_AcquireChannel(src->id[WC_HSE_ID_MU],
                                    WC_HSE_CHANNEL_ANY, &channel);
         if (ret != 0) {

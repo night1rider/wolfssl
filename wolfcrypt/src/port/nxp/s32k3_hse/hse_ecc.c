@@ -1516,8 +1516,8 @@ uint32_t wc_HSE_EccVerify_native_ex(wc_HSE_Context_t* hseCtx,
     }
     if (hseCtx == NULL || hash == NULL || pSigR == NULL || pSigRLen == NULL ||
         pSigS == NULL || pSigSLen == NULL || result == NULL ||
-        curveByteSize == 0U || *pSigRLen != curveByteSize ||
-        *pSigSLen != curveByteSize) {
+        curveByteSize == 0U || *pSigRLen == 0U || *pSigRLen > curveByteSize ||
+        *pSigSLen == 0U || *pSigSLen > curveByteSize) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
@@ -1545,8 +1545,8 @@ uint32_t wc_HSE_EccVerify_native_ex(wc_HSE_Context_t* hseCtx,
     *hseSLen = *pSigSLen;
     WC_HSE_CACHE_CLEAN(hseBuf, segSizes[0]);
     WC_HSE_CACHE_CLEAN(hash, hashLen);
-    WC_HSE_CACHE_CLEAN(pSigR, curveByteSize);
-    WC_HSE_CACHE_CLEAN(pSigS, curveByteSize);
+    WC_HSE_CACHE_CLEAN(pSigR, *pSigRLen);
+    WC_HSE_CACHE_CLEAN(pSigS, *pSigSLen);
 
     srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_SIGN, muInstance,
                                           requestedCh, heap);
@@ -1673,6 +1673,7 @@ static void wc_s32k3_ecc_invalidate_on_fail(ecc_key* obj, uint32_t hseRsp,
                                             int8_t channel)
 {
     wc_s32k3_ecc_clear_meta(obj);
+    ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid = WC_HSE_ECC_CTX_FAILED;
     if (hseRsp != WC_HSE_SRV_RSP_TIMEOUT &&
         obj->id[WC_HSE_ID_CATALOG] == WC_HSE_KEY_CATALOG_ID_RAM) {
         (void)wc_HSE_EraseKey_ex(
@@ -1735,6 +1736,7 @@ static int wc_S32K3_EccSetKey_Skip_ex(ecc_key* obj, int keyType,
         return (hseRsp == WC_HSE_SRV_RSP_TIMEOUT) ? WC_TIMEOUT_E : WC_HW_E;
     }
     obj->type = keyType;
+    ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid = 0U;
     return 0;
 }
 
@@ -1788,6 +1790,7 @@ WC_HSE_LOCAL int wc_S32K3_EccSetKey_Priv_ex(ecc_key* obj, ecc_key* tmpKey,
     }
     obj->id[WC_HSE_ID_CTRL] |= WC_HSE_CTRL_SW_KEY;
 #endif
+    ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid = 0U;
     return 0;
 }
 
@@ -1837,6 +1840,9 @@ WC_HSE_LOCAL int wc_S32K3_EccSetKey_Pub_ex(ecc_key* obj, ecc_key* tmpKey,
     if (ret != 0) {
         wc_s32k3_ecc_invalidate_on_fail(obj, WC_HSE_SRV_RSP_OK, channel);
     }
+    else {
+        ((wc_HSE_Context_t*)obj->devCtx)->hseContextValid = 0U;
+    }
     return ret;
 }
 #endif /* WOLF_CRYPTO_CB_SETKEY */
@@ -1851,6 +1857,9 @@ static int wc_s32k3_ecc_check_key_size_ex(ecc_key* key, int8_t channel,
     int               wolfCurveId = 0;
     uint32_t          hseRsp;
 
+    if (ctx->hseContextValid == WC_HSE_ECC_CTX_FAILED) {
+        return WC_HW_E;
+    }
     hseRsp = wc_HSE_GetKeyInfo_ex(key->id[WC_HSE_ID_MU], channel,
                                   wc_hse_context_get_keyhandle(ctx),
                                   &keyInfo, key->heap);
@@ -2050,6 +2059,7 @@ static int wc_s32k3_ecc_setup_from_hse_ex(ecc_key* key, int8_t channel,
         return BAD_FUNC_ARG;
     }
     key->type = ECC_PRIVATEKEY;
+    ((wc_HSE_Context_t*)key->devCtx)->hseContextValid = 0U;
     return 0;
 }
 
@@ -2091,6 +2101,9 @@ WC_HSE_LOCAL int wc_s32k3_ecc_keygen_ex(WC_RNG* rng, ecc_key* key, int size,
                     wc_s32k3_ecc_invalidate_on_fail(key, hseRsp, channel);
                     ret = (hseRsp == WC_HSE_SRV_RSP_TIMEOUT) ?
                         WC_TIMEOUT_E : WC_HW_E;
+                }
+                else {
+                    ((wc_HSE_Context_t*)key->devCtx)->hseContextValid = 0U;
                 }
                 wc_MU_ReleaseChannel(key->id[WC_HSE_ID_MU], channel);
             }

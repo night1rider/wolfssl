@@ -1467,15 +1467,14 @@ wc_ecc_shared_secret(&hwPriv, &hwPeerPub, out, &outLen);
   exports only the public key from HSE (private scalar export is rejected with
   `BAD_FUNC_ARG` by wolfCrypt). `WC_PK_TYPE_EC_GET_SIZE` and
   `WC_PK_TYPE_EC_GET_SIG_SIZE` query the HSE slot when `key->dp == NULL`.
-  `wc_ecc_free()` invokes `wc_s32k3_ecc_free_ctx()`, which performs a
-  best-effort erase of `IMPORT`ed RAM slots (leaving `SKIP_IMPORT` and NVM
-  slots untouched) and frees `devCtx`; applications requiring guaranteed erase
-  status on MU busy/timeout should call `wc_HSE_EraseKey()` explicitly before
-  `wc_ecc_free()` (requires `WC_HSE_PUBLIC` / `WOLFSSL_S32K3_HSE_PUBLIC`).
-  Every live `ecc_key` must use a unique HSE slot ID, and pre-provisioned RAM
-  keys referenced by ID (including `wolfSSL_CTX_use_PrivateKey_Id()`) must set
-  `WC_HSE_CTRL_SKIP_IMPORT` in `id[6]` so freeing a per-handshake key object
-  does not erase the slot.
+  `wc_ecc_free()` invokes `wc_s32k3_ecc_free_ctx()`, which frees only the host
+  `devCtx` and leaves HSE key slots intact (matching `wc_s32k3_aes_free()` and
+  `wc_s32k3_cmac_free()`); applications requiring RAM slot erasure should call
+  `wc_HSE_EraseKey()` explicitly before `wc_ecc_free()` (requires
+  `WC_HSE_PUBLIC` / `WOLFSSL_S32K3_HSE_PUBLIC`). Every live `ecc_key` must use
+  a unique HSE slot ID, and pre-provisioned keys referenced by ID (including
+  `wolfSSL_CTX_use_PrivateKey_Id()`) must set `WC_HSE_CTRL_SKIP_IMPORT` in
+  `id[6]` so SetKey/keygen never overwrites the slot.
 - **Direct ECC/ECDH HAL and zero-copy `_native` APIs (`WC_HSE_PUBLIC`):**
   Defining `WC_HSE_PUBLIC` (or `WOLFSSL_S32K3_HSE_PUBLIC`) also exposes direct
   HAL entry points (`wc_HSE_LoadEccPublicKey*`, `wc_HSE_LoadEccKeyPair*`,
@@ -1486,8 +1485,9 @@ wc_ecc_shared_secret(&hwPriv, &hwPeerPub, out, &outLen);
   P-256 and P-521 only; `wc_HSE_EccVerify*` and `wc_HSE_EccVerify_native*`
   always clear `*result = 0` on entry (when `result != NULL`), return
   `WC_HSE_SRV_RSP_OK` (`*result == 1`) on match, and return
-  `WC_HSE_SRV_RSP_VERIFY_FAILED` (`*result == 0`) on invalid signature
-  (matching AES-GCM decrypt). Direct `wc_HSE_LoadEcc*` / `*_native*` HAL
+  `WC_HSE_SRV_RSP_OK` (`*result == 0`) on invalid signature (callers must check
+  both `rsp == WC_HSE_SRV_RSP_OK` and `*result == 1`). Direct `wc_HSE_LoadEcc*`
+  / `*_native*` HAL
   functions do not perform host-side on-curve checks, and
   `wc_HSE_LoadEccKeyPair*` derives `key->pubkey` in SW when zero and clears
   `key->ku` under `WOLFSSL_ECC_BLIND_K`. Zero-copy `*_native*` functions require

@@ -463,42 +463,44 @@
               (WC_HSE_TEST_FLAGS_SIGN_VFY | WC_HSE_TEST_FLAGS_EXCHANGE), \
               WC_HSE_TEST_FLAGS_HI_EXP, 0 }
     #endif
-    #ifndef WC_TEST_ECC_PUB_P256_ID
-        #define WC_TEST_ECC_PUB_P256_ID \
-            { WC_HSE_TEST_CATALOG_RAM, (2 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
-              WC_HSE_TEST_FLAGS_VERIFY, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
-    #endif
-    #ifndef WC_TEST_ECC_PAIR_P521_ID
-        #define WC_TEST_ECC_PAIR_P521_ID \
-            { WC_HSE_TEST_CATALOG_RAM, (3 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
-              (WC_HSE_TEST_FLAGS_SIGN_VFY | WC_HSE_TEST_FLAGS_EXCHANGE), \
-              WC_HSE_TEST_FLAGS_HI_EXP, 0 }
-    #endif
-    #ifndef WC_TEST_ECC_PUB_P521_ID
-        #define WC_TEST_ECC_PUB_P521_ID \
-            { WC_HSE_TEST_CATALOG_RAM, (4 + WC_TEST_RAM_SHE_OFFSET), 0, 0, \
-              WC_HSE_TEST_FLAGS_VERIFY, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
-    #endif
     #ifndef WC_TEST_ECDH_PAIR_P256_ID
         #define WC_TEST_ECDH_PAIR_P256_ID \
             { WC_HSE_TEST_CATALOG_RAM, (1 + WC_TEST_RAM_SHE_OFFSET), 1, 0, \
               WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
     #endif
-    #ifndef WC_TEST_ECDH_PUB_P256_ID
-        #define WC_TEST_ECDH_PUB_P256_ID \
-            { WC_HSE_TEST_CATALOG_RAM, (2 + WC_TEST_RAM_SHE_OFFSET), 1, 0, \
-              WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
-    #endif
-    #ifndef WC_TEST_ECDH_PAIR_P521_ID
-        #define WC_TEST_ECDH_PAIR_P521_ID \
-            { WC_HSE_TEST_CATALOG_RAM, (3 + WC_TEST_RAM_SHE_OFFSET), 1, 0, \
-              WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
-    #endif
-    #ifndef WC_TEST_ECDH_PUB_P521_ID
-        #define WC_TEST_ECDH_PUB_P521_ID \
-            { WC_HSE_TEST_CATALOG_RAM, (4 + WC_TEST_RAM_SHE_OFFSET), 1, 0, \
-              WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
-    #endif
+    #ifndef WC_HSE_TEST_CATALOG_COMPACT
+        #ifndef WC_TEST_ECC_PUB_P256_ID
+            #define WC_TEST_ECC_PUB_P256_ID \
+                { WC_HSE_TEST_CATALOG_RAM, (2 + WC_TEST_RAM_SHE_OFFSET), 0, \
+                  0, WC_HSE_TEST_FLAGS_VERIFY, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+        #endif
+        #ifndef WC_TEST_ECC_PAIR_P521_ID
+            #define WC_TEST_ECC_PAIR_P521_ID \
+                { WC_HSE_TEST_CATALOG_RAM, (3 + WC_TEST_RAM_SHE_OFFSET), 0, \
+                  0, (WC_HSE_TEST_FLAGS_SIGN_VFY | \
+                  WC_HSE_TEST_FLAGS_EXCHANGE), WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+        #endif
+        #ifndef WC_TEST_ECC_PUB_P521_ID
+            #define WC_TEST_ECC_PUB_P521_ID \
+                { WC_HSE_TEST_CATALOG_RAM, (4 + WC_TEST_RAM_SHE_OFFSET), 0, \
+                  0, WC_HSE_TEST_FLAGS_VERIFY, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+        #endif
+        #ifndef WC_TEST_ECDH_PUB_P256_ID
+            #define WC_TEST_ECDH_PUB_P256_ID \
+                { WC_HSE_TEST_CATALOG_RAM, (2 + WC_TEST_RAM_SHE_OFFSET), 1, \
+                  0, WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+        #endif
+        #ifndef WC_TEST_ECDH_PAIR_P521_ID
+            #define WC_TEST_ECDH_PAIR_P521_ID \
+                { WC_HSE_TEST_CATALOG_RAM, (3 + WC_TEST_RAM_SHE_OFFSET), 1, \
+                  0, WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+        #endif
+        #ifndef WC_TEST_ECDH_PUB_P521_ID
+            #define WC_TEST_ECDH_PUB_P521_ID \
+                { WC_HSE_TEST_CATALOG_RAM, (4 + WC_TEST_RAM_SHE_OFFSET), 1, \
+                  0, WC_HSE_TEST_FLAGS_EXCHANGE, WC_HSE_TEST_FLAGS_HI_EXP, 0 }
+        #endif
+    #endif /* !WC_HSE_TEST_CATALOG_COMPACT */
 #endif
 
 #endif /* WOLFSSL_S32K3 */

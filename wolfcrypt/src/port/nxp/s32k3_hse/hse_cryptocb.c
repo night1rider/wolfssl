@@ -30,11 +30,31 @@
 
 #if defined(WOLF_CRYPTO_CB)
 
+#if defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
+    defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+static int s_s32k3_reg_devid = INVALID_DEVID;
+#endif
+
 static int wc_S32K3_IsChildDevId(int devId);
 
 /* =============================================================================
  *  Callable Functions
  * ===========================================================================*/
+
+#if defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
+    defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+WC_HSE_LOCAL int wc_S32K3_IsOwnDevId(int devId)
+{
+    int own = WOLFSSL_S32_DEVID;
+    if (s_s32k3_reg_devid != INVALID_DEVID) {
+        own = s_s32k3_reg_devid;
+    }
+    if (devId != INVALID_DEVID && devId == own) {
+        return 1;
+    }
+    return 0;
+}
+#endif
 
 int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
 {
@@ -80,9 +100,17 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
                 return ret;
             }
 #endif
+#if defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
+    defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+            s_s32k3_reg_devid = devIdArg;
+#endif
             return 0;
         }
         else if (infoArg->cmd.type == WC_CRYPTOCB_CMD_TYPE_UNREGISTER) {
+#if defined(WOLFSSL_S32K3_ECC) && defined(HAVE_ECC_DHE) && \
+    defined(WOLFSSL_S32K3_ECDH) && defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+            s_s32k3_reg_devid = INVALID_DEVID;
+#endif
 #ifdef WOLFSSL_S32K3_SHA
             wc_S32K3_UnRegisterShaDevices();
 #endif
@@ -130,8 +158,7 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
         case WC_ALGO_TYPE_PK:
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB PK (%d)\r\n", infoArg->pk.type);
-            ret = WC_S32_CRYPTOCB_PK(infoArg);
-            break;
+            return WC_S32_CRYPTOCB_PK(infoArg);
 #endif
 #ifdef WC_S32_CRYPTOCB_SETKEY
         case WC_ALGO_TYPE_SETKEY:
@@ -143,8 +170,7 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
         case WC_ALGO_TYPE_EXPORT_KEY:
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB EXPORT_KEY (type=%d)\r\n", infoArg->export_key.type);
-            ret = WC_S32_CRYPTOCB_EXPORT_KEY(infoArg);
-            break;
+            return WC_S32_CRYPTOCB_EXPORT_KEY(infoArg);
 #endif
 #ifdef WC_S32_CRYPTOCB_COPY
         case WC_ALGO_TYPE_COPY:

@@ -265,6 +265,16 @@ WC_HSE_LOCAL int wc_HSE_HashLenToAlgo(word32 hashLen, uint8_t* hseAlgo);
 #endif
 
 #if defined(WOLFSSL_S32K3_ECC)
+/* Marker stored in wc_HSE_Context_t::hseContextValid after a failed re-import
+ * so stale RAM slots cannot be used until a subsequent SetKey/KeyGen succeeds.
+ */
+#define WC_HSE_ECC_CTX_FAILED 2U
+#if defined(HAVE_ECC_DHE) && defined(WOLFSSL_S32K3_ECDH) && \
+    defined(WC_RETURN_ECDH_HSE_KEY_HANDLE)
+/* Return 1 if devId matches the active registered S32K3 devId (or default
+ * WOLFSSL_S32_DEVID before registration), else 0. */
+WC_HSE_LOCAL int wc_S32K3_IsOwnDevId(int devId);
+#endif
 /* Validate HSE ECC key info (bitLen + curveId) for NIST P-256/P-521.
  * Returns WC_HSE_SRV_RSP_OK or WC_HSE_SRV_RSP_NOT_SUPPORTED. */
 WC_HSE_LOCAL uint32_t wc_HSE_EccKeyInfoToCurve(const wc_hseKeyInfo_t* ki,

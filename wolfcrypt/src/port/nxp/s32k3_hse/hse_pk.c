@@ -57,6 +57,10 @@ static int wc_s32k3_pk_ecc_get_size_key(const ecc_key* key, int* keySizeOut)
         return WC_HW_E;
     }
     if (key->devCtx != NULL) {
+        if (((const wc_HSE_Context_t*)key->devCtx)->hseContextValid ==
+            WC_HSE_ECC_CTX_FAILED) {
+            return WC_HW_E;
+        }
         keyHandle = wc_hse_context_get_keyhandle(
             (const wc_HSE_Context_t*)key->devCtx);
     }
