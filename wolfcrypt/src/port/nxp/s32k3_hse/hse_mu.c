@@ -156,6 +156,9 @@ static int      wc_HSE_SrvUsesDflash(const wc_hseSrvDescriptor_t *pDescriptor);
 static int      wc_HSE_WaitDflashIfNeeded(
                     const wc_hseSrvDescriptor_t *pDescriptor);
 #endif
+static uint32_t wc_HSE_GetAttrOnChannel(int8_t channel, uint16_t attrId,
+                                        void* outBuf, uint32_t outLen,
+                                        uint8_t* attrBuf, uint32_t paddedSize);
 static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen);
 static void     wc_HSE_DisableAllMuInterrupts(void);
 
@@ -932,13 +935,52 @@ static int wc_HSE_WaitDflashIfNeeded(const wc_hseSrvDescriptor_t *pDescriptor)
 }
 #endif /* !WC_HSE_NO_DFLASH_WAIT */
 
-static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen)
+static uint32_t wc_HSE_GetAttrOnChannel(int8_t channel, uint16_t attrId,
+                                        void* outBuf, uint32_t outLen,
+                                        uint8_t* attrBuf, uint32_t paddedSize)
 {
     volatile wc_hseSrvDescriptor_t *srvDesc;
+    uint32_t response = WC_HSE_SRV_RSP_INVALID_PARAM;
+    int      sendRet;
+
+    srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_ATTR,
+                                          WC_HSE_MU_DEFAULT, channel, NULL);
+    if (srvDesc == NULL) {
+        return response;
+    }
+
+    srvDesc->hseSrv.getAttrReq.attrId  = attrId;
+    srvDesc->hseSrv.getAttrReq.attrLen = outLen;
+    srvDesc->hseSrv.getAttrReq.pAttr   = (HOST_ADDR)(uintptr_t)attrBuf;
+
+    WC_HSE_CACHE_CLEAN(attrBuf, paddedSize);
+    sendRet = wc_HSE_SendServiceRequest(WC_HSE_MU_DEFAULT, channel,
+                                        (wc_hseSrvDescriptor_t*)srvDesc,
+                                        &response);
+    if (response == WC_HSE_SRV_RSP_TIMEOUT) {
+        wc_HSE_AbandonChannel_ex(WC_HSE_MU_DEFAULT, channel, srvDesc,
+                                 attrBuf, outLen, NULL);
+        return response;
+    }
+
+    WC_HSE_CACHE_INVALIDATE(attrBuf, paddedSize);
+    if (sendRet == 0) {
+        XMEMCPY(outBuf, attrBuf, outLen);
+    }
+    else {
+        WOLFSSL_HSE_DEBUG_PRINTF(
+            "wc_HSE_GetAttr(0x%04X) failed: 0x%08X\r\n",
+            (unsigned)attrId, (unsigned)response);
+    }
+    wc_HSE_Cleanup_ex(srvDesc, NULL);
+    return response;
+}
+
+static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen)
+{
     uint8_t* attrBuf;
     uint32_t paddedSize = 0;
     uint32_t response = WC_HSE_SRV_RSP_INVALID_PARAM;
-    int      sendRet;
     int8_t   channel;
 
     if (s_hseInitialized == 0U) {
@@ -953,39 +995,14 @@ static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen)
 
     if (wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
                              &channel) == 0) {
-        srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_ATTR,
-                                              WC_HSE_MU_DEFAULT, channel, NULL);
-        if (srvDesc != NULL) {
-            srvDesc->hseSrv.getAttrReq.attrId  = attrId;
-            srvDesc->hseSrv.getAttrReq.attrLen = outLen;
-            srvDesc->hseSrv.getAttrReq.pAttr   = (HOST_ADDR)(uintptr_t)attrBuf;
-
-            WC_HSE_CACHE_CLEAN(attrBuf, paddedSize);
-            sendRet = wc_HSE_SendServiceRequest(WC_HSE_MU_DEFAULT, channel,
-                                                (wc_hseSrvDescriptor_t*)srvDesc,
-                                                &response);
-            if (response == WC_HSE_SRV_RSP_TIMEOUT) {
-                wc_HSE_AbandonChannel_ex(WC_HSE_MU_DEFAULT, channel, srvDesc,
-                                         attrBuf, outLen, NULL);
-                attrBuf = NULL;
-            }
-            else {
-                WC_HSE_CACHE_INVALIDATE(attrBuf, paddedSize);
-                if (sendRet != 0) {
-                    WOLFSSL_HSE_DEBUG_PRINTF(
-                        "wc_HSE_GetAttr(0x%04X) failed: 0x%08X\r\n",
-                        (unsigned)attrId, (unsigned)response);
-                }
-                else {
-                    XMEMCPY(outBuf, attrBuf, outLen);
-                }
-                wc_HSE_Cleanup_ex(srvDesc, NULL);
-            }
-        }
+        response = wc_HSE_GetAttrOnChannel(channel, attrId, outBuf, outLen,
+                                           attrBuf, paddedSize);
         wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
     }
 
-    wc_HSE_DmaFree(attrBuf, outLen, NULL);
+    if (response != WC_HSE_SRV_RSP_TIMEOUT) {
+        wc_HSE_DmaFree(attrBuf, outLen, NULL);
+    }
     return response;
 }
 
