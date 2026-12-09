@@ -229,7 +229,7 @@ void wc_HSE_MU1_IRQHandler(void)
 int wc_HSE_ValidateChannelAcquire(uint8_t muInstance, int8_t requestedCh,
                                   const int8_t* outChannel, int8_t outScan[2])
 {
-    if (outChannel == NULL || muInstance >= WC_HSE_NUM_MU_INSTANCES) {
+    if (!WC_HSE_VALID_MU_OUT(muInstance, outChannel)) {
         return BAD_FUNC_ARG;
     }
     if (requestedCh == WC_HSE_CHANNEL_ANY) {

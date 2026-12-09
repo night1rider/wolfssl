@@ -38,20 +38,17 @@ static volatile uint8_t s_stStreamClaim[WC_HSE_NUM_MU_INSTANCES]
  * (wc_HSE_DeInit), caller already holds wolfSSL_CryptHwMutex. */
 void wc_HSE_ReclaimAll(int lockHeld)
 {
-    uint8_t mu;
-    int8_t  ch;
+    uint32_t i;
 
     if (!lockHeld && wolfSSL_CryptHwMutexLock() != 0) {
         return;
     }
-    for (mu = 0; mu < WC_HSE_NUM_MU_INSTANCES; mu++) {
-        for (ch = 0; ch < WC_HSE_MU_NUM_CHANNELS; ch++) {
-            wc_HSE_AbandonedSlot_t reclaimed;
-            reclaimed.active = WC_HSE_SLOT_INACTIVE;
-            (void)wc_HSE_TryReclaimAbandoned(mu, ch, &reclaimed,
-                                             WC_HSE_RECLAIM_ONLY);
-            wc_HSE_FreeReclaimed(&reclaimed);
-        }
+    for (i = 0; i < WC_HSE_TOTAL_CHANNELS; i++) {
+        wc_HSE_AbandonedSlot_t reclaimed;
+        reclaimed.active = WC_HSE_SLOT_INACTIVE;
+        (void)wc_HSE_TryReclaimAbandoned(WC_HSE_SLOT_MU(i), WC_HSE_SLOT_CH(i),
+                                         &reclaimed, WC_HSE_RECLAIM_ONLY);
+        wc_HSE_FreeReclaimed(&reclaimed);
     }
     if (!lockHeld) {
         wolfSSL_CryptHwMutexUnLock();
@@ -115,7 +112,7 @@ int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
     uint32_t waitCount = 0;
 #endif
 
-    if (outStreamId == NULL || muInstance >= WC_HSE_NUM_MU_INSTANCES) {
+    if (!WC_HSE_VALID_MU_OUT(muInstance, outStreamId)) {
         return BAD_FUNC_ARG;
     }
     if (wc_HSE_IsInitialized() == 0U) {
@@ -129,8 +126,8 @@ int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
             return ret;
         }
         for (s = 0U; s < (uint8_t)WC_HSE_STREAMS_PER_MU; s++) {
-            if (s_stStreamClaim[muInstance][s] == 0U) {
-                s_stStreamClaim[muInstance][s] = 1U;
+            if (!WC_HSE_SLOT_IS_CLAIMED(s_stStreamClaim[muInstance][s])) {
+                s_stStreamClaim[muInstance][s] = WC_HSE_SLOT_ACTIVE;
                 wolfSSL_CryptHwMutexUnLock();
                 *outStreamId = (int8_t)s;
                 return 0;
@@ -158,7 +155,7 @@ void wc_HSE_ReleaseStream(uint8_t muInstance, int8_t streamId)
         return;
     }
     locked = (wolfSSL_CryptHwMutexLock() == 0);
-    s_stStreamClaim[muInstance][(uint8_t)streamId] = 0U;
+    s_stStreamClaim[muInstance][(uint8_t)streamId] = WC_HSE_SLOT_INACTIVE;
     if (locked) {
         wolfSSL_CryptHwMutexUnLock();
     }

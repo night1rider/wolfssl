@@ -61,6 +61,13 @@ extern "C" {
 
 #define WC_HSE_SLOT_INACTIVE  0U
 #define WC_HSE_SLOT_ACTIVE    1U
+#define WC_HSE_SLOT_IS_CLAIMED(s)  ((s) != WC_HSE_SLOT_INACTIVE)
+#define WC_HSE_TOTAL_CHANNELS \
+    ((uint32_t)(WC_HSE_NUM_MU_INSTANCES * WC_HSE_MU_NUM_CHANNELS))
+#define WC_HSE_SLOT_MU(idx)   ((uint8_t)((idx) / WC_HSE_MU_NUM_CHANNELS))
+#define WC_HSE_SLOT_CH(idx)   ((int8_t)((idx) % WC_HSE_MU_NUM_CHANNELS))
+#define WC_HSE_VALID_MU_OUT(mu, outPtr) \
+    (((outPtr) != NULL) && ((mu) < WC_HSE_NUM_MU_INSTANCES))
 
 /* Per-(MU, channel) quarantine record for timed-out requests whose DMA
  * descriptor and bounce/attribute buffer may still be owned by HSE until
