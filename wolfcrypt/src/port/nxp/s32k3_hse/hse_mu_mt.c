@@ -196,7 +196,7 @@ static void wc_HSE_ProbeChannelSaturation(uint8_t muInstance)
 void wc_HSE_AbandonChannelImpl(uint8_t muInstance, int8_t channel,
                                volatile wc_hseSrvDescriptor_t *srvDesc,
                                uint8_t *dmaBuf, uint32_t dmaBufOrigSize,
-                               void* heap, uint8_t bufStatic)
+                               void* heap)
 {
     int locked = 0;
 
@@ -209,7 +209,7 @@ void wc_HSE_AbandonChannelImpl(uint8_t muInstance, int8_t channel,
         locked = 1;
     }
     wc_HSE_RecordAbandonedChannel(muInstance, channel, srvDesc, dmaBuf,
-                                  dmaBufOrigSize, heap, bufStatic);
+                                  dmaBufOrigSize, heap);
     if (locked) {
         wc_UnLockMutex(&s_mu_mutex[muInstance]);
     }

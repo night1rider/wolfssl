@@ -67,7 +67,6 @@ typedef struct {
     uint8_t*  buf;
     uint32_t  bufOrigSize;
     void*     heap;
-    uint8_t   bufStatic;
     uint8_t   active;
 } wc_HSE_AbandonedSlot_t;
 
@@ -136,32 +135,15 @@ WC_HSE_LOCAL uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
                                            uint32_t* outCleanSize);
 #ifdef WC_HSE_NO_ALLOC
 #define WC_HSE_STATIC_BOUNCE_SIZE      64U
-#define WC_HSE_BOUNCE_IS_STATIC        1U
 #define WC_HSE_BOUNCE_ABANDON_SZ(sz)   WC_HSE_STATIC_BOUNCE_SIZE
 #if (WC_HSE_STATIC_BOUNCE_SIZE < WC_HSE_RNG_MAX_SIZE)
     #define WC_HSE_BOUNCE_MAX_CHUNK    WC_HSE_STATIC_BOUNCE_SIZE
 #else
     #define WC_HSE_BOUNCE_MAX_CHUNK    WC_HSE_RNG_MAX_SIZE
 #endif
-WC_HSE_LOCAL void wc_HSE_BounceRelease(uint8_t* buf, uint32_t origSize,
-                                       uint32_t cleanSize, void* heap);
-WC_HSE_LOCAL void wc_HSE_DmaReclaimBuf(uint8_t* buf, uint32_t origSize,
-                                       void* heap, uint8_t bufStatic);
-#define WC_HSE_BOUNCE_RELEASE(buf, origSize, cleanSize, heap) \
-    wc_HSE_BounceRelease((buf), (origSize), (cleanSize), (heap))
-#define WC_HSE_DMA_RECLAIM_BUF(buf, origSize, heap, bufStatic) \
-    wc_HSE_DmaReclaimBuf((buf), (origSize), (heap), (bufStatic))
 #else
-/* Heap bounce mode: max chunk is WC_HSE_RNG_MAX_SIZE; release/reclaim free. */
-#define WC_HSE_BOUNCE_IS_STATIC        0U
 #define WC_HSE_BOUNCE_ABANDON_SZ(sz)   (sz)
 #define WC_HSE_BOUNCE_MAX_CHUNK        WC_HSE_RNG_MAX_SIZE
-#define WC_HSE_BOUNCE_RELEASE(buf, origSize, cleanSize, heap) \
-    do { (void)(cleanSize); wc_HSE_DmaFree((buf), (origSize), (heap)); } \
-    while (0)
-#define WC_HSE_DMA_RECLAIM_BUF(buf, origSize, heap, bufStatic) \
-    do { (void)(bufStatic); wc_HSE_DmaFree((buf), (origSize), (heap)); } \
-    while (0)
 #endif /* WC_HSE_NO_ALLOC */
 
 /* --- Level 1: defined in hse_mu.c / hse_mu_{st,mt}.c --------------------- */
@@ -183,7 +165,7 @@ WC_HSE_LOCAL void wc_HSE_FreeReclaimed(wc_HSE_AbandonedSlot_t* slot);
 WC_HSE_LOCAL void wc_HSE_RecordAbandonedChannel(
     uint8_t muInstance, int8_t channel,
     volatile wc_hseSrvDescriptor_t *srvDesc,
-    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap, uint8_t bufStatic);
+    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap);
 
 #ifdef WC_HSE_SINGLE_THREADED
 /* Single-threaded build: no per-MU mutexes to init/destroy; DeInit already
@@ -201,23 +183,12 @@ WC_HSE_LOCAL void wc_HSE_ReclaimAllAbandoned(void);
 WC_HSE_LOCAL void wc_HSE_AbandonChannelImpl(
     uint8_t muInstance, int8_t channel,
     volatile wc_hseSrvDescriptor_t *srvDesc,
-    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap, uint8_t bufStatic);
+    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap);
 #define WC_HSE_INIT_MU_MUTEXES()           wc_HSE_InitMuMutexes()
 #define WC_HSE_DEINIT_MU_MUTEXES()         wc_HSE_DeInitMuMutexes()
 #define WC_HSE_RECLAIM_ALL_ABANDONED()     wc_HSE_ReclaimAllAbandoned()
 #define WC_HSE_DEINIT_RECLAIM_ABANDONED()  wc_HSE_ReclaimAllAbandoned()
 #define WC_HSE_ABANDON_CHANNEL_IMPL        wc_HSE_AbandonChannelImpl
-#endif
-
-#ifdef WC_HSE_NO_ALLOC
-#define WC_HSE_ABANDON_CHANNEL_BOUNCE(mu, ch, desc, buf, origSize, heap) \
-    WC_HSE_ABANDON_CHANNEL_IMPL((mu), (ch), (desc), (buf),               \
-                                WC_HSE_BOUNCE_ABANDON_SZ(origSize),      \
-                                (heap), WC_HSE_BOUNCE_IS_STATIC)
-#else
-/* Heap bounce mode: bufStatic is always 0, delegate to AbandonChannel_ex. */
-#define WC_HSE_ABANDON_CHANNEL_BOUNCE(mu, ch, desc, buf, origSize, heap) \
-    wc_HSE_AbandonChannel_ex((mu), (ch), (desc), (buf), (origSize), (heap))
 #endif
 
 /* --- Level 2: defined in hse_rng.c (used by hse_rng_api.c) --------------- */

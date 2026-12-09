@@ -87,21 +87,34 @@ void* wc_HSE_DmaAlloc(uint32_t size, void* heap, uint32_t* outPaddedSize)
 #define WC_HSE_DMA_RAW_PTR(ptr)  (ptr)
 #endif /* WC_HSE_STRICT_CACHE_ALIGN */
 
+#ifdef WC_HSE_NO_ALLOC
+/* Static per-(MU, channel) non-cacheable bounce slots used when dynamic
+ * allocation is disabled. Each 64B slot (2 cache lines) stays quarantined via
+ * s_abandoned[mu][ch] on timeout until drained, so HSE DMA never targets
+ * caller-owned or DRBG seed memory. */
+static uint8_t s_staticBounce[WC_HSE_NUM_MU_INSTANCES]
+                             [WC_HSE_MU_NUM_CHANNELS]
+                             [WC_HSE_STATIC_BOUNCE_SIZE] WC_HSE_NC_ATTR;
+#endif
+
 void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize, void* heap)
 {
-    void* raw;
-
     if (alignedPtr == NULL) {
         return;
     }
     if (origSize > 0U) {
         wc_ForceZero(alignedPtr, origSize);
         /* Flush wiped lines back to SRAM so HSE-written seed/RNG bytes do not
-         * linger in physical memory after XFREE. */
+         * linger in physical memory after release/XFREE. */
         WC_HSE_CACHE_CLEAN(alignedPtr, WC_HSE_DMA_CLEAN_SZ(origSize));
     }
-    raw = WC_HSE_DMA_RAW_PTR(alignedPtr);
-    XFREE(raw, heap, DYNAMIC_TYPE_TMP_BUFFER);
+#ifdef WC_HSE_NO_ALLOC
+    if ((uintptr_t)alignedPtr - (uintptr_t)s_staticBounce <
+        sizeof(s_staticBounce)) {
+        return;
+    }
+#endif
+    XFREE(WC_HSE_DMA_RAW_PTR(alignedPtr), heap, DYNAMIC_TYPE_TMP_BUFFER);
     return;
 }
 
@@ -110,34 +123,20 @@ void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize, void* heap)
  * ===========================================================================*/
 
 #ifdef WC_HSE_ZERO_COPY_ENABLED
+#define WC_HSE_DMA_LIMIT \
+    ((uint32_t)WC_HSE_DMA_REACHABLE_END - (uint32_t)WC_HSE_DMA_REACHABLE_BASE)
+
 int wc_HSE_CanDma(const void *p, uint32_t len)
 {
-    uint32_t a;
-    uint32_t e;
+    uint32_t a   = (uint32_t)(uintptr_t)p;
+    uint32_t off = a - (uint32_t)WC_HSE_DMA_REACHABLE_BASE;
 
-    /* Reject pointers above 32-bit address space (e.g. LP64 host stack
-     * buffers) before truncating to a 32-bit HSE DMA address. */
-    if ((uintptr_t)p != (uintptr_t)(uint32_t)(uintptr_t)p) {
-        return 0;
-    }
-
-    a = (uint32_t)(uintptr_t)p;
-    e = a + len;
-
-    if (e < a) {
-        return 0;
-    }
-    if (a < (uint32_t)WC_HSE_DMA_REACHABLE_BASE) {
-        return 0;
-    }
-    if (e > (uint32_t)WC_HSE_DMA_REACHABLE_END) {
+    if ((uintptr_t)p != (uintptr_t)a || off > WC_HSE_DMA_LIMIT ||
+        len > (WC_HSE_DMA_LIMIT - off)) {
         return 0;
     }
 #ifdef WC_HSE_STRICT_CACHE_ALIGN
-    /* Zero-copy buffers undergo DCIMVAC per whole cache line; require both
-     * start address and length to be cache-line aligned, otherwise bounce. */
-    if (((a & (WC_HSE_CACHE_LINE_BYTES - 1U)) != 0U) ||
-        ((len & (WC_HSE_CACHE_LINE_BYTES - 1U)) != 0U)) {
+    if (((a | len) & (WC_HSE_CACHE_LINE_BYTES - 1U)) != 0U) {
         return 0;
     }
 #endif
@@ -152,12 +151,11 @@ uint32_t wc_HSE_BufferSetup_ex(uint32_t numSegments,
                                uint8_t **segmentPtrs,
                                void* heap)
 {
-    uint32_t totalSize;
+    uint32_t totalSize = 0;
     uint32_t paddedSize = 0;
-    uint32_t offset;
     uint32_t i;
+    uint8_t* p;
 
-    totalSize = 0;
     for (i = 0; i < numSegments; i++) {
         if (segmentSizes[i] > 0xFFFFFFFFUL - totalSize) {
             return WC_HSE_SRV_RSP_INVALID_PARAM;
@@ -169,18 +167,18 @@ uint32_t wc_HSE_BufferSetup_ex(uint32_t numSegments,
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
-    *hseBuf = (uint8_t*)wc_HSE_DmaAlloc(totalSize, heap, &paddedSize);
-    if (*hseBuf == NULL) {
+    p = (uint8_t*)wc_HSE_DmaAlloc(totalSize, heap, &paddedSize);
+    if (p == NULL) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
+    *hseBuf = p;
 
-    offset = 0;
     for (i = 0; i < numSegments; i++) {
-        segmentPtrs[i] = *hseBuf + offset;
+        segmentPtrs[i] = p;
         if (segmentSources[i] != NULL && segmentSizes[i] > 0) {
-            XMEMCPY(segmentPtrs[i], segmentSources[i], segmentSizes[i]);
+            XMEMCPY(p, segmentSources[i], segmentSizes[i]);
         }
-        offset += segmentSizes[i];
+        p += segmentSizes[i];
     }
 
     WC_HSE_CACHE_CLEAN(*hseBuf, paddedSize);
@@ -193,14 +191,6 @@ uint32_t wc_HSE_BufferSetup_ex(uint32_t numSegments,
  * ===========================================================================*/
 
 #ifdef WC_HSE_NO_ALLOC
-/* Static per-(MU, channel) non-cacheable bounce slots used when dynamic
- * allocation is disabled. Each 64B slot (2 cache lines) stays quarantined via
- * s_abandoned[mu][ch] on timeout until drained, so HSE DMA never targets
- * caller-owned or DRBG seed memory. */
-static uint8_t s_staticBounce[WC_HSE_NUM_MU_INSTANCES]
-                             [WC_HSE_MU_NUM_CHANNELS]
-                             [WC_HSE_STATIC_BOUNCE_SIZE] WC_HSE_NC_ATTR;
-
 uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
                               uint32_t size, void* heap,
                               uint32_t* outCleanSize)
@@ -219,30 +209,6 @@ uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
     *outCleanSize = WC_HSE_STATIC_BOUNCE_SIZE;
     WC_HSE_CACHE_CLEAN(bounce, WC_HSE_STATIC_BOUNCE_SIZE);
     return bounce;
-}
-
-void wc_HSE_BounceRelease(uint8_t* buf, uint32_t origSize,
-                          uint32_t cleanSize, void* heap)
-{
-    (void)heap;
-    wc_ForceZero(buf, origSize);
-    WC_HSE_CACHE_CLEAN(buf, cleanSize);
-    return;
-}
-
-/* Reclaim a parked DMA buffer after late HSE completion: static bounce slots
- * are invalidated, zeroized, and cleaned; heap buffers are freed. */
-void wc_HSE_DmaReclaimBuf(uint8_t* buf, uint32_t origSize, void* heap,
-                          uint8_t bufStatic)
-{
-    if (bufStatic) {
-        WC_HSE_CACHE_INVALIDATE(buf, origSize);
-        wc_ForceZero(buf, origSize);
-        WC_HSE_CACHE_CLEAN(buf, origSize);
-        return;
-    }
-    wc_HSE_DmaFree(buf, origSize, heap);
-    return;
 }
 #else /* !WC_HSE_NO_ALLOC (heap bounce buffers) */
 uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,

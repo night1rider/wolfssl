@@ -361,8 +361,7 @@ void wc_HSE_FreeReclaimed(wc_HSE_AbandonedSlot_t* slot)
 {
     if (slot->active) {
         wc_HSE_Cleanup_ex(slot->desc, slot->heap);
-        WC_HSE_DMA_RECLAIM_BUF(slot->buf, slot->bufOrigSize, slot->heap,
-                               slot->bufStatic);
+        wc_HSE_DmaFree(slot->buf, slot->bufOrigSize, slot->heap);
         wc_ForceZero(slot, sizeof(*slot));
     }
     return;
@@ -371,7 +370,7 @@ void wc_HSE_FreeReclaimed(wc_HSE_AbandonedSlot_t* slot)
 void wc_HSE_RecordAbandonedChannel(
     uint8_t muInstance, int8_t channel,
     volatile wc_hseSrvDescriptor_t *srvDesc,
-    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap, uint8_t bufStatic)
+    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap)
 {
     wc_HSE_AbandonedSlot_t* slot;
 
@@ -384,7 +383,6 @@ void wc_HSE_RecordAbandonedChannel(
         slot->buf         = dmaBuf;
         slot->bufOrigSize = dmaBufOrigSize;
         slot->heap        = heap;
-        slot->bufStatic   = bufStatic;
         WC_HSE_MEMORY_BARRIER();
         slot->active      = 1U;
     }
@@ -397,7 +395,7 @@ void wc_HSE_AbandonChannel_ex(uint8_t muInstance, int8_t channel,
                               void* heap)
 {
     WC_HSE_ABANDON_CHANNEL_IMPL(muInstance, channel, srvDesc, dmaBuf,
-                                dmaBufOrigSize, heap, 0U);
+                                dmaBufOrigSize, heap);
     return;
 }
 

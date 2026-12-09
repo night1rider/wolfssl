@@ -113,8 +113,8 @@ static uint32_t wc_HSE_RngRunChunk(uint8_t muInstance, int8_t requestedCh,
     if (sendRet != 0 && response == WC_HSE_SRV_RSP_TIMEOUT) {
         /* HSE may still own srvDesc/bounce; park until drained. */
         if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
-            WC_HSE_ABANDON_CHANNEL_BOUNCE(muInstance, requestedCh, srvDesc,
-                                          dmaBuf, chunk, heap);
+            wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc, dmaBuf,
+                                     WC_HSE_BOUNCE_ABANDON_SZ(chunk), heap);
         }
         else {
             wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc,
@@ -131,7 +131,7 @@ static uint32_t wc_HSE_RngRunChunk(uint8_t muInstance, int8_t requestedCh,
     }
     wc_HSE_Cleanup_ex(srvDesc, heap);
     if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
-        WC_HSE_BOUNCE_RELEASE(dmaBuf, chunk, cleanSize, heap);
+        wc_HSE_DmaFree(dmaBuf, chunk, heap);
     }
     return response;
 }
