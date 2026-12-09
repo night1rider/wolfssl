@@ -56,39 +56,20 @@
     #endif
 #endif
 
+#ifndef SINGLE_THREADED
 static wolfSSL_Mutex s_wc_s32k3_print_mtx;
 static int s_wc_s32k3_print_mtx_inited = 0;
+#endif
 
 void wc_s32k3_printf_init(void)
 {
-    if (!s_wc_s32k3_print_mtx_inited) {
-        if (wc_InitMutex(&s_wc_s32k3_print_mtx) == 0) {
-            s_wc_s32k3_print_mtx_inited = 1;
-        }
-    }
-    return;
-}
-
-static int wc_s32k3_uart_send(const uint8_t* buf, uint32_t len)
-{
-#if defined(WOLFSSL_S32K3_PRINTF_LPUART_IP)
-    Lpuart_Uart_Ip_StatusType status;
-
-    status = Lpuart_Uart_Ip_SyncSend(WC_PRINTF_UART_CHANNEL, buf,
-                                     (uint32)len, 0xFFFFFFFFUL);
-    if (LPUART_UART_IP_STATUS_SUCCESS != status) {
-        return -1;
-    }
-#else
-    Std_ReturnType status;
-
-    status = Uart_SyncSend(WC_PRINTF_UART_CHANNEL, buf, (uint32)len,
-                           0xFFFFFFFFUL);
-    if (E_OK != status) {
-        return -1;
+#ifndef SINGLE_THREADED
+    if (!s_wc_s32k3_print_mtx_inited &&
+        wc_InitMutex(&s_wc_s32k3_print_mtx) == 0) {
+        s_wc_s32k3_print_mtx_inited = 1;
     }
 #endif
-    return 0;
+    return;
 }
 
 int wc_s32k3_printf(const char *fmt, ...)
@@ -96,7 +77,10 @@ int wc_s32k3_printf(const char *fmt, ...)
     char buffer[256];
     va_list args;
     int ret;
-    int sendRet;
+    int sendOk;
+#ifndef SINGLE_THREADED
+    int locked = 0;
+#endif
 
     if (fmt == NULL) {
         return -1;
@@ -108,7 +92,6 @@ int wc_s32k3_printf(const char *fmt, ...)
 
     if (ret >= (int)sizeof(buffer)) {
         ret = (int)sizeof(buffer) - 1;
-        buffer[sizeof(buffer) - 1] = '\0';
     }
 
     if (ret <= 0) {
@@ -116,34 +99,37 @@ int wc_s32k3_printf(const char *fmt, ...)
     }
 
     /* Convert trailing \n to \r\n for serial terminals (unless \r\n). */
-    if (buffer[ret - 1] == '\n' && (ret < 2 || buffer[ret - 2] != '\r')) {
-        if (ret < (int)sizeof(buffer) - 1) {
-            buffer[ret] = '\n';
-            buffer[ret - 1] = '\r';
-            ret++;
-            buffer[ret] = '\0';
-        }
-    }
-    else if (ret < (int)sizeof(buffer) - 1) {
-        buffer[ret] = '\0';
+    if (buffer[ret - 1] == '\n' && ret < (int)sizeof(buffer) - 1 &&
+        (ret < 2 || buffer[ret - 2] != '\r')) {
+        buffer[ret] = '\n';
+        buffer[ret - 1] = '\r';
+        ret++;
     }
 
-    {
-        int locked = 0;
-
-        if (s_wc_s32k3_print_mtx_inited &&
-            wc_LockMutex(&s_wc_s32k3_print_mtx) == 0) {
-            locked = 1;
-        }
-
-        sendRet = wc_s32k3_uart_send((const uint8_t*)buffer, (uint32_t)ret);
-
-        if (locked) {
-            wc_UnLockMutex(&s_wc_s32k3_print_mtx);
-        }
+#ifndef SINGLE_THREADED
+    if (s_wc_s32k3_print_mtx_inited &&
+        wc_LockMutex(&s_wc_s32k3_print_mtx) == 0) {
+        locked = 1;
     }
+#endif
 
-    if (sendRet != 0) {
+#if defined(WOLFSSL_S32K3_PRINTF_LPUART_IP)
+    sendOk = (Lpuart_Uart_Ip_SyncSend(WC_PRINTF_UART_CHANNEL,
+                                      (const uint8_t*)buffer, (uint32)ret,
+                                      0xFFFFFFFFUL) ==
+              LPUART_UART_IP_STATUS_SUCCESS);
+#else
+    sendOk = (Uart_SyncSend(WC_PRINTF_UART_CHANNEL, (const uint8_t*)buffer,
+                            (uint32)ret, 0xFFFFFFFFUL) == E_OK);
+#endif
+
+#ifndef SINGLE_THREADED
+    if (locked) {
+        wc_UnLockMutex(&s_wc_s32k3_print_mtx);
+    }
+#endif
+
+    if (!sendOk) {
         return -1;
     }
 
@@ -238,13 +224,9 @@ int wc_hse_context_free_ext(wc_HSE_Context_t* hseCtx, void* heap)
     }
 
     if (hseCtx->hseInternalContext != NULL) {
-        if (hseCtx->hseInternalContextSize > 0U) {
-            wc_ForceZero(hseCtx->hseInternalContext,
-                         hseCtx->hseInternalContextSize);
-        }
+        wc_ForceZero(hseCtx->hseInternalContext,
+                     hseCtx->hseInternalContextSize);
         XFREE(hseCtx->hseInternalContext, heap, DYNAMIC_TYPE_TMP_BUFFER);
-        hseCtx->hseInternalContext = NULL;
-        hseCtx->hseInternalContextSize = 0U;
     }
     wc_ForceZero(hseCtx, sizeof(wc_HSE_Context_t));
     XFREE(hseCtx, heap, DYNAMIC_TYPE_TMP_BUFFER);
@@ -258,12 +240,7 @@ int wc_hse_context_set_stream_wait(wc_HSE_Context_t* hseCtx, int waitForStream)
         return BAD_FUNC_ARG;
     }
 
-    if (waitForStream) {
-        hseCtx->hseStreamWait = 1;
-    }
-    else {
-        hseCtx->hseStreamWait = 0;
-    }
+    hseCtx->hseStreamWait = (waitForStream != 0);
     return 0;
 }
 
