@@ -190,12 +190,12 @@ WC_HSE_LOCAL void wc_HSE_ReclaimAllAbandoned(void);
 
 /* --- Level 2: defined in hse_rng.c (used by hse_rng_api.c) --------------- */
 #ifdef WOLFSSL_S32K3_TRNG
-typedef uint32_t (*wc_HSE_RngExFn)(uint8_t muInstance, int8_t requestedCh,
-                                   uint8_t *pOutput, uint32_t numBytes,
-                                   uint8_t rngClass, void* heap);
+#define WC_HSE_RNG_MODE_AUTO    0
+#define WC_HSE_RNG_MODE_BOUNCE  1
+#define WC_HSE_RNG_MODE_NATIVE  2
+
 WC_HSE_LOCAL uint32_t wc_HSE_RngAutoChannel(uint8_t *pOutput, uint32_t numBytes,
-                                            uint8_t rngClass,
-                                            wc_HSE_RngExFn fn);
+                                            uint8_t rngClass, int mode);
 #endif
 
 #ifdef __cplusplus

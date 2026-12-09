@@ -35,7 +35,7 @@ uint32_t wc_HSE_GetRandomNumbers(uint8_t *pOutput, uint32_t numBytes,
                                  uint8_t rngClass)
 {
     return wc_HSE_RngAutoChannel(pOutput, numBytes, rngClass,
-                                 wc_HSE_GetRandomNumbers_ex);
+                                 WC_HSE_RNG_MODE_AUTO);
 }
 
 uint32_t wc_HSE_GetRandom_Fast_ex(uint8_t muInstance, int8_t requestedCh,
@@ -82,7 +82,7 @@ uint32_t wc_HSE_GetRandomNumbers_alloc(uint8_t *pOutput, uint32_t numBytes,
                                        uint8_t rngClass)
 {
     return wc_HSE_RngAutoChannel(pOutput, numBytes, rngClass,
-                                 wc_HSE_GetRandomNumbers_alloc_ex);
+                                 WC_HSE_RNG_MODE_BOUNCE);
 }
 
 uint32_t wc_HSE_GetRandom_Fast_alloc_ex(uint8_t muInstance, int8_t requestedCh,
@@ -138,7 +138,7 @@ uint32_t wc_HSE_GetRandomNumbers_native(uint8_t *pOutput, uint32_t numBytes,
                                         uint8_t rngClass)
 {
     return wc_HSE_RngAutoChannel(pOutput, numBytes, rngClass,
-                                 wc_HSE_GetRandomNumbers_native_ex);
+                                 WC_HSE_RNG_MODE_NATIVE);
 }
 
 uint32_t wc_HSE_GetRandom_Fast_native_ex(uint8_t muInstance,
