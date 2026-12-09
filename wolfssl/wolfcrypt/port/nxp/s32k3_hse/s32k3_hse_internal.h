@@ -99,6 +99,10 @@ WC_HSE_LOCAL void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize,
  * wraparound and (under WC_HSE_STRICT_CACHE_ALIGN) both p and len are
  * 32-byte (WC_HSE_CACHE_LINE_BYTES) aligned; otherwise return 0. */
 WC_HSE_LOCAL int wc_HSE_CanDma(const void *p, uint32_t len);
+#define WC_HSE_IS_BOUNCE(b)             (b)
+#else
+/* Zero-copy disabled: always bounce so dead zero-copy branches drop out. */
+#define WC_HSE_IS_BOUNCE(b)             ((void)(b), 1)
 #endif
 
 /* Zeroize totalLen bytes (skipped if totalLen == 0), clean D-cache lines back
@@ -152,6 +156,12 @@ WC_HSE_LOCAL uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
 WC_HSE_LOCAL volatile wc_hseSrvDescriptor_t*
     wc_HSE_PrepareDescriptor_ex(uint32_t serviceId, uint8_t muInstance,
                                 int8_t channel, void* heap);
+
+/* Abandon (muInstance, channel) on WC_HSE_SRV_RSP_TIMEOUT; otherwise wipe and
+ * free srvDesc and dmaBuf (safe when dmaBuf is NULL). */
+WC_HSE_LOCAL void wc_HSE_CleanupOrAbandon_ex(
+    uint8_t muInstance, int8_t channel, volatile wc_hseSrvDescriptor_t *srvDesc,
+    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap, uint32_t response);
 
 /* Scan range array indices for wc_HSE_ValidateChannelAcquire(). */
 #define WC_HSE_SCAN_START               0

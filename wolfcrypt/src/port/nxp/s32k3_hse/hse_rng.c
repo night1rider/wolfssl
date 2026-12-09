@@ -44,14 +44,12 @@
     ((uint8_t)((v) & WC_HSE_RNG_CLASS_MASK))
 
 #ifdef WC_HSE_ZERO_COPY_ENABLED
-    #define WC_HSE_RNG_IS_BOUNCE(b)     (b)
     #define WC_HSE_RNG_PACK(cls, mode) \
         ((uint32_t)(cls) | ((uint32_t)(mode) << WC_HSE_RNG_MODE_SHIFT))
     #define WC_HSE_RNG_UNPACK_MODE(v) \
         ((int)(((v) >> WC_HSE_RNG_MODE_SHIFT) & WC_HSE_RNG_MODE_MASK))
 #else
-    /* Zero-copy disabled: always bounce so dead zero-copy branches drop out. */
-    #define WC_HSE_RNG_IS_BOUNCE(b)     ((void)(b), 1)
+    /* Zero-copy disabled: drop mode bits so dead zero-copy paths fold out. */
     #define WC_HSE_RNG_PACK(cls, mode)  ((void)(mode), (uint32_t)(cls))
     #define WC_HSE_RNG_UNPACK_MODE(v)   WC_HSE_RNG_MODE_BOUNCE
 #endif
@@ -344,6 +342,8 @@ static uint32_t wc_HSE_RngRunChunk(uint8_t muInstance, int8_t requestedCh,
 {
     volatile wc_hseSrvDescriptor_t *srvDesc;
     uint8_t *dmaBuf;
+    uint8_t *ownedBuf  = NULL;
+    uint32_t ownedSz   = 0U;
     uint32_t cleanSize = 0U;
     uint32_t response;
     int      sendRet;
@@ -356,13 +356,15 @@ static uint32_t wc_HSE_RngRunChunk(uint8_t muInstance, int8_t requestedCh,
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
-    if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
+    if (WC_HSE_IS_BOUNCE(useBounce)) {
         dmaBuf = wc_HSE_BounceAcquire(muInstance, requestedCh, chunk, heap,
                                       &cleanSize);
         if (dmaBuf == NULL) {
             wc_HSE_Cleanup_ex(srvDesc, heap);
             return WC_HSE_SRV_RSP_INVALID_PARAM;
         }
+        ownedBuf = dmaBuf;
+        ownedSz  = WC_HSE_BOUNCE_ABANDON_SZ(chunk);
     }
     else {
         /* Clean pOut before HSE DMA so dirty D-Cache lines cannot later evict
@@ -380,30 +382,14 @@ static uint32_t wc_HSE_RngRunChunk(uint8_t muInstance, int8_t requestedCh,
     sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
                                         (wc_hseSrvDescriptor_t*)srvDesc,
                                         &response);
-    if (response == WC_HSE_SRV_RSP_TIMEOUT) {
-        uint8_t* abandonBuf = NULL;
-        uint32_t abandonSz  = 0U;
-
-        /* HSE may still own srvDesc/bounce; park until drained. */
-        if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
-            abandonBuf = dmaBuf;
-            abandonSz  = WC_HSE_BOUNCE_ABANDON_SZ(chunk);
-        }
-        wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc, abandonBuf,
-                                 abandonSz, heap);
-        return response;
-    }
-
     if (sendRet == 0) {
         WC_HSE_CACHE_INVALIDATE(dmaBuf, cleanSize);
-        if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
+        if (WC_HSE_IS_BOUNCE(useBounce)) {
             XMEMCPY(pOut, dmaBuf, chunk);
         }
     }
-    wc_HSE_Cleanup_ex(srvDesc, heap);
-    if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
-        wc_HSE_DmaFree(dmaBuf, chunk, heap);
-    }
+    wc_HSE_CleanupOrAbandon_ex(muInstance, requestedCh, srvDesc, ownedBuf,
+                               ownedSz, heap, response);
     return response;
 }
 
