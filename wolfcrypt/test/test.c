@@ -89182,8 +89182,12 @@ typedef struct keystoreCbCtx {
     word32 lastFormat;
     word32 lastAttrs;
     word32 lastKdfType;
+    int    lastHashType;
+    const byte* lastSalt;
+    word32 lastSaltSz;
     const byte* lastDeriv;
     word32 lastDerivSz;
+    word32 lastStartOffset;
     word32 lastKeyType;
     word32 lastKeySz;
     word32 getInfoSaw;    /* which optional getInfo outputs were offered */
@@ -89249,8 +89253,21 @@ static int keystoreTestCb(int cbDevId, wc_CryptoInfo* info, void* ctx)
             c->lastKeySz     = info->keystore.op.derive.keySz;
             c->lastAttrs     = info->keystore.op.derive.attrs;
             c->lastKdfType   = info->keystore.op.derive.kdfType;
+            c->lastHashType  = info->keystore.op.derive.hashType;
+            c->lastSalt      = info->keystore.op.derive.salt;
+            c->lastSaltSz    = info->keystore.op.derive.saltSz;
             c->lastDeriv     = info->keystore.op.derive.deriv;
             c->lastDerivSz   = info->keystore.op.derive.derivSz;
+            break;
+        case WC_KEYSTORE_COPY:
+            c->lastKeyRef      = info->keystore.op.copy.keyRef;
+            c->lastKeyRefSz    = info->keystore.op.copy.keyRefSz;
+            c->lastSrcKeyRef   = info->keystore.op.copy.srcKeyRef;
+            c->lastOtherRefSz  = info->keystore.op.copy.srcKeyRefSz;
+            c->lastKeyType     = info->keystore.op.copy.keyType;
+            c->lastKeySz       = info->keystore.op.copy.keySz;
+            c->lastStartOffset = info->keystore.op.copy.startOffset;
+            c->lastAttrs       = info->keystore.op.copy.attrs;
             break;
         case WC_KEYSTORE_DELETE:
             c->lastKeyRef = info->keystore.op.deleteKey.keyRef;
@@ -89370,6 +89387,36 @@ WOLFSSL_TEST_SUBROUTINE wc_test_ret_t keystore_cb_test(void)
         ret = WC_TEST_RET_ENC_NC; goto out;
     }
 
+    ret = wc_KeyStore_DeriveKdf(ksDevId, kref, (word32)sizeof(kref),
+            WC_KEYSTORE_KEY_AES, AES_256_KEY_SIZE, sref,
+            (word32)sizeof(sref), WC_KDF_TYPE_HKDF, WC_HASH_TYPE_SHA256,
+            blob, (word32)sizeof(blob), dd, (word32)sizeof(dd),
+            WC_KEYSTORE_ATTR_DECRYPT, callerCtx);
+    if (ret != 0 || ctx.lastOp != WC_KEYSTORE_DERIVE ||
+        ctx.lastKdfType != WC_KDF_TYPE_HKDF ||
+        ctx.lastHashType != WC_HASH_TYPE_SHA256 ||
+        ctx.lastSalt != blob || ctx.lastSaltSz != (word32)sizeof(blob) ||
+        ctx.lastDeriv != dd || ctx.lastDerivSz != (word32)sizeof(dd) ||
+        ctx.lastAttrs != WC_KEYSTORE_ATTR_DECRYPT ||
+        ctx.lastCallerCtx != callerCtx) {
+        ret = WC_TEST_RET_ENC_NC; goto out;
+    }
+
+    ret = wc_KeyStore_Copy(ksDevId, kref, (word32)sizeof(kref),
+            WC_KEYSTORE_KEY_AES, AES_128_KEY_SIZE, sref,
+            (word32)sizeof(sref), 16, WC_KEYSTORE_ATTR_DECRYPT, callerCtx);
+    if (ret != 0 || ctx.lastOp != WC_KEYSTORE_COPY ||
+        ctx.lastKeyRef != kref || ctx.lastKeyRefSz != (word32)sizeof(kref) ||
+        ctx.lastSrcKeyRef != sref ||
+        ctx.lastOtherRefSz != (word32)sizeof(sref) ||
+        ctx.lastKeyType != WC_KEYSTORE_KEY_AES ||
+        ctx.lastKeySz != AES_128_KEY_SIZE ||
+        ctx.lastStartOffset != 16 ||
+        ctx.lastAttrs != WC_KEYSTORE_ATTR_DECRYPT ||
+        ctx.lastCallerCtx != callerCtx) {
+        ret = WC_TEST_RET_ENC_NC; goto out;
+    }
+
     ret = wc_KeyStore_Delete(ksDevId, kref, (word32)sizeof(kref), NULL);
     if (ret != 0 || ctx.lastOp != WC_KEYSTORE_DELETE) {
         ret = WC_TEST_RET_ENC_NC; goto out;
@@ -89411,7 +89458,7 @@ WOLFSSL_TEST_SUBROUTINE wc_test_ret_t keystore_cb_test(void)
         ret = WC_TEST_RET_ENC_NC; goto out;
     }
 
-    if (ctx.calls != 11) {
+    if (ctx.calls != 13) {
         ret = WC_TEST_RET_ENC_NC; goto out;
     }
 

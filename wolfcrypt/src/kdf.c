@@ -1491,18 +1491,18 @@ int wc_SRTP_KDF_kdr_to_idx(word32 kdr)
 #ifdef WC_KDF_NIST_SP_800_56C
 static int wc_KDA_KDF_iteration(const byte* z, word32 zSz, word32 counter,
     const byte* fixedInfo, word32 fixedInfoSz, enum wc_HashType hashType,
-    byte* output)
+    byte* output, void* heap, int devId)
 {
     byte counterBuf[4];
     WC_DECLARE_VAR(hash, wc_HashAlg, 1, NULL);
     int ret;
 
-    WC_ALLOC_VAR_EX(hash, wc_HashAlg, 1, NULL, DYNAMIC_TYPE_HASHES,
+    WC_ALLOC_VAR_EX(hash, wc_HashAlg, 1, heap, DYNAMIC_TYPE_HASHES,
                     return MEMORY_E);
 
-    ret = wc_HashInit(hash, hashType);
+    ret = wc_HashInit_ex(hash, hashType, heap, devId);
     if (ret != 0) {
-        WC_FREE_VAR_EX(hash, NULL, DYNAMIC_TYPE_HASHES);
+        WC_FREE_VAR_EX(hash, heap, DYNAMIC_TYPE_HASHES);
         return ret;
     }
     c32toa(counter, counterBuf);
@@ -1517,7 +1517,7 @@ static int wc_KDA_KDF_iteration(const byte* z, word32 zSz, word32 counter,
         ret = wc_HashFinal(hash, hashType, output);
     }
     wc_HashFree(hash, hashType);
-    WC_FREE_VAR_EX(hash, NULL, DYNAMIC_TYPE_HASHES);
+    WC_FREE_VAR_EX(hash, heap, DYNAMIC_TYPE_HASHES);
     return ret;
 }
 
@@ -1533,14 +1533,16 @@ static int wc_KDA_KDF_iteration(const byte* z, word32 zSz, word32 counter,
  * \param [in] hashType The hash algorithm to be used in the KDF.
  * \param [out] output The buffer to store the derived secret.
  * \param [in] outputSz The size of the output buffer.
+ * \param [in] heap The heap hint.
+ * \param [in] devId The crypto callback device ID.
  *
  * \return 0 if the KDF operation is successful.
  * \return BAD_FUNC_ARG if the input parameters are invalid.
  * \return negative error code if the KDF operation fails.
  */
-int wc_KDA_KDF_onestep(const byte* z, word32 zSz, const byte* fixedInfo,
+int wc_KDA_KDF_onestep_ex(const byte* z, word32 zSz, const byte* fixedInfo,
     word32 fixedInfoSz, word32 derivedSecretSz, enum wc_HashType hashType,
-    byte* output, word32 outputSz)
+    byte* output, word32 outputSz, void* heap, int devId)
 {
     byte hashTempBuf[WC_MAX_DIGEST_SIZE];
     word32 counter, outIdx;
@@ -1558,6 +1560,15 @@ int wc_KDA_KDF_onestep(const byte* z, word32 zSz, const byte* fixedInfo,
     if (hashOutSz <= 0)
         return BAD_FUNC_ARG;
 
+#ifdef WOLF_CRYPTO_CB
+    if (devId != INVALID_DEVID) {
+        ret = wc_CryptoCb_Kdf_Onestep((int)hashType, z, zSz, fixedInfo,
+            fixedInfoSz, output, derivedSecretSz, devId);
+        if (ret != WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE))
+            return ret;
+    }
+#endif
+
     /* According to SP800_56C, table 1, the max input size (max_H_inputBits)
      * depends on the HASH algo. The smaller value in the table is (2**64-1)/8.
      * This is larger than the possible length using word32 integers. */
@@ -1570,7 +1581,7 @@ int wc_KDA_KDF_onestep(const byte* z, word32 zSz, const byte* fixedInfo,
      * 2**32-1. This is not possible using word32 integers.*/
     while (outIdx + (word32) hashOutSz <= derivedSecretSz) {
         ret = wc_KDA_KDF_iteration(z, zSz, counter, fixedInfo, fixedInfoSz,
-            hashType, output + outIdx);
+            hashType, output + outIdx, heap, devId);
         if (ret != 0)
             break;
         counter++;
@@ -1585,7 +1596,7 @@ int wc_KDA_KDF_onestep(const byte* z, word32 zSz, const byte* fixedInfo,
             (word32) hashOutSz);
     #endif
         ret = wc_KDA_KDF_iteration(z, zSz, counter, fixedInfo, fixedInfoSz,
-            hashType, hashTempBuf);
+            hashType, hashTempBuf, heap, devId);
         if (ret == 0) {
             XMEMCPY(output + outIdx, hashTempBuf, derivedSecretSz - outIdx);
         }
@@ -1601,6 +1612,14 @@ int wc_KDA_KDF_onestep(const byte* z, word32 zSz, const byte* fixedInfo,
     }
 
     return ret;
+}
+
+int wc_KDA_KDF_onestep(const byte* z, word32 zSz, const byte* fixedInfo,
+    word32 fixedInfoSz, word32 derivedSecretSz, enum wc_HashType hashType,
+    byte* output, word32 outputSz)
+{
+    return wc_KDA_KDF_onestep_ex(z, zSz, fixedInfo, fixedInfoSz,
+        derivedSecretSz, hashType, output, outputSz, NULL, INVALID_DEVID);
 }
 #endif /* WC_KDF_NIST_SP_800_56C */
 

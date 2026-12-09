@@ -85,6 +85,26 @@ WOLFSSL_API int wc_KeyStore_Derive(int devId,
     word32 kdfType, const byte* deriv, word32 derivSz,
     word32 attrs, const void* ctx);
 
+/* Derive a new stored key using a parameterized KDF (such as HKDF or
+ * SP800-56C One-Step) without key material touching RAM. hashType is
+ * enum wc_HashType; salt/saltSz are optional (NULL/0 if unused); info/infoSz
+ * carry KDF info/fixedInfo. */
+WOLFSSL_API int wc_KeyStore_DeriveKdf(int devId,
+    const byte* keyRef, word32 keyRefSz, word32 keyType, word32 keySz,
+    const byte* srcKeyRef, word32 srcKeyRefSz,
+    word32 kdfType, int hashType,
+    const byte* salt, word32 saltSz,
+    const byte* info, word32 infoSz,
+    word32 attrs, const void* ctx);
+
+/* Extract or copy key material from an existing stored key (such as a derived
+ * shared-secret slot) into keyRef at startOffset bytes, assigning keyType,
+ * keySz, and attrs. */
+WOLFSSL_API int wc_KeyStore_Copy(int devId,
+    const byte* keyRef, word32 keyRefSz, word32 keyType, word32 keySz,
+    const byte* srcKeyRef, word32 srcKeyRefSz, word32 startOffset,
+    word32 attrs, const void* ctx);
+
 /* Destroy a stored key. Deliberately separate from WC_ALGO_TYPE_FREE: freeing
  * a wolfCrypt key object must never destroy the hardware key it refers to. */
 WOLFSSL_API int wc_KeyStore_Delete(int devId,

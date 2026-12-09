@@ -44,10 +44,14 @@ typedef struct KsSeen {
     word32      otherRefSz;
     word32      format;
     word32      kdfType;
+    int         hashType;
+    const byte* salt;
+    word32      saltSz;
     word32      attrs;
     word32      keyType;
     word32      keySz;
     word32      blobSz;
+    word32      startOffset;
     const byte* deriv;
     word32      derivSz;
 } KsSeen;
@@ -123,8 +127,21 @@ static int KsCb(int devIdArg, wc_CryptoInfo* info, void* ctx)
             seen->keySz      = info->keystore.op.derive.keySz;
             seen->attrs    = info->keystore.op.derive.attrs;
             seen->kdfType  = info->keystore.op.derive.kdfType;
+            seen->hashType = info->keystore.op.derive.hashType;
+            seen->salt     = info->keystore.op.derive.salt;
+            seen->saltSz   = info->keystore.op.derive.saltSz;
             seen->deriv    = info->keystore.op.derive.deriv;
             seen->derivSz  = info->keystore.op.derive.derivSz;
+            break;
+        case WC_KEYSTORE_COPY:
+            seen->keyRef      = info->keystore.op.copy.keyRef;
+            seen->keyRefSz    = info->keystore.op.copy.keyRefSz;
+            seen->otherRef    = info->keystore.op.copy.srcKeyRef;
+            seen->otherRefSz  = info->keystore.op.copy.srcKeyRefSz;
+            seen->keyType     = info->keystore.op.copy.keyType;
+            seen->keySz       = info->keystore.op.copy.keySz;
+            seen->startOffset = info->keystore.op.copy.startOffset;
+            seen->attrs       = info->keystore.op.copy.attrs;
             break;
         case WC_KEYSTORE_DELETE:
             seen->keyRef   = info->keystore.op.deleteKey.keyRef;
@@ -156,6 +173,7 @@ static const byte ksKeyRef[]   = { 0x01, 0x02, 0x03, 0x04 };
 static const byte ksOtherRef[] = { 0x11, 0x12 };
 static const byte ksBlob[]     = { 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff };
 static const byte ksDeriv[]    = { 0x21, 0x22, 0x23 };
+static const byte ksSalt[]     = { 0x41, 0x42, 0x43, 0x44, 0x45 };
 /* Sentinel for the caller context every entry point forwards untouched. */
 static const byte ksCallerCtx[] = { 0x5a };
 
@@ -413,9 +431,73 @@ int test_wc_KeyStore_Derive(void)
     ExpectIntEQ(seen.keySz, 0); /* 0 leaves the size to the device */
     ExpectIntEQ(seen.attrs, WC_KEYSTORE_ATTR_EXPORTABLE);
 
+    /* Parameterized HKDF derivation with hashType, salt, info, DECRYPT attr */
+    ExpectIntEQ(wc_KeyStore_DeriveKdf(KS_TEST_DEVID,
+        ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES,
+        AES_256_KEY_SIZE, ksOtherRef, (word32)sizeof(ksOtherRef),
+        WC_KDF_TYPE_HKDF, WC_HASH_TYPE_SHA256,
+        ksSalt, (word32)sizeof(ksSalt), ksDeriv, (word32)sizeof(ksDeriv),
+        WC_KEYSTORE_ATTR_DECRYPT, ksCallerCtx), 0);
+    ExpectIntEQ(seen.op, WC_KEYSTORE_DERIVE);
+    ExpectIntEQ(seen.kdfType, WC_KDF_TYPE_HKDF);
+    ExpectIntEQ(seen.hashType, WC_HASH_TYPE_SHA256);
+    ExpectPtrEq(seen.salt, ksSalt);
+    ExpectIntEQ(seen.saltSz, (word32)sizeof(ksSalt));
+    ExpectPtrEq(seen.deriv, ksDeriv);
+    ExpectIntEQ(seen.derivSz, (word32)sizeof(ksDeriv));
+    ExpectIntEQ(seen.attrs, WC_KEYSTORE_ATTR_DECRYPT);
+    ExpectPtrEq(seen.ctx, ksCallerCtx);
+
+    /* ConcatKDF (SP800-56C One-Step) with NULL salt and NULL/0 info */
+    ExpectIntEQ(wc_KeyStore_DeriveKdf(KS_TEST_DEVID,
+        ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES,
+        AES_128_KEY_SIZE, ksOtherRef, (word32)sizeof(ksOtherRef),
+        WC_KDF_TYPE_ONESTEP_HASH, WC_HASH_TYPE_SHA256,
+        NULL, 0, NULL, 0, WC_KEYSTORE_ATTR_ENCRYPT, NULL), 0);
+    ExpectIntEQ(seen.op, WC_KEYSTORE_DERIVE);
+    ExpectIntEQ(seen.kdfType, WC_KDF_TYPE_ONESTEP_HASH);
+    ExpectIntEQ(seen.hashType, WC_HASH_TYPE_SHA256);
+    ExpectNull(seen.salt);
+    ExpectIntEQ(seen.saltSz, 0);
+    ExpectNull(seen.deriv);
+    ExpectIntEQ(seen.derivSz, 0);
+    ExpectIntEQ(seen.attrs, WC_KEYSTORE_ATTR_ENCRYPT);
+
+    /* ConcatKDF (SP800-56C One-Step) with NULL salt and fixedInfo */
+    ExpectIntEQ(wc_KeyStore_DeriveKdf(KS_TEST_DEVID,
+        ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES,
+        AES_128_KEY_SIZE, ksOtherRef, (word32)sizeof(ksOtherRef),
+        WC_KDF_TYPE_ONESTEP_HASH, WC_HASH_TYPE_SHA256,
+        NULL, 0, ksDeriv, (word32)sizeof(ksDeriv),
+        WC_KEYSTORE_ATTR_DECRYPT, NULL), 0);
+    ExpectIntEQ(seen.op, WC_KEYSTORE_DERIVE);
+    ExpectIntEQ(seen.kdfType, WC_KDF_TYPE_ONESTEP_HASH);
+    ExpectIntEQ(seen.hashType, WC_HASH_TYPE_SHA256);
+    ExpectNull(seen.salt);
+    ExpectIntEQ(seen.saltSz, 0);
+    ExpectPtrEq(seen.deriv, ksDeriv);
+    ExpectIntEQ(seen.derivSz, (word32)sizeof(ksDeriv));
+    ExpectIntEQ(seen.keySz, AES_128_KEY_SIZE);
+
     seen.calls = 0;
+    /* MC/DC arg checks for Derive / DeriveKdf */
+    ExpectIntEQ(wc_KeyStore_Derive(KS_TEST_DEVID,
+        NULL, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES, 0,
+        ksOtherRef, (word32)sizeof(ksOtherRef),
+        WC_KDF_TYPE_NONE, ksDeriv, (word32)sizeof(ksDeriv), 0, NULL),
+        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    ExpectIntEQ(wc_KeyStore_Derive(KS_TEST_DEVID,
+        ksKeyRef, 0, WC_KEYSTORE_KEY_AES, 0,
+        ksOtherRef, (word32)sizeof(ksOtherRef),
+        WC_KDF_TYPE_NONE, ksDeriv, (word32)sizeof(ksDeriv), 0, NULL),
+        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     ExpectIntEQ(wc_KeyStore_Derive(KS_TEST_DEVID,
         ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES, 0, NULL, 0,
+        WC_KDF_TYPE_NONE, ksDeriv, (word32)sizeof(ksDeriv), 0, NULL),
+        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    ExpectIntEQ(wc_KeyStore_Derive(KS_TEST_DEVID,
+        ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES, 0,
+        ksOtherRef, 0,
         WC_KDF_TYPE_NONE, ksDeriv, (word32)sizeof(ksDeriv), 0, NULL),
         WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     /* No derivation data means no length beside it. */
@@ -424,6 +506,61 @@ int test_wc_KeyStore_Derive(void)
         ksOtherRef, (word32)sizeof(ksOtherRef),
         WC_KDF_TYPE_NONE, NULL, (word32)sizeof(ksDeriv), 0, NULL),
         WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    /* NULL salt with non-zero saltSz rejected. */
+    ExpectIntEQ(wc_KeyStore_DeriveKdf(KS_TEST_DEVID,
+        ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES,
+        AES_256_KEY_SIZE, ksOtherRef, (word32)sizeof(ksOtherRef),
+        WC_KDF_TYPE_HKDF, WC_HASH_TYPE_SHA256, NULL, 4, ksDeriv,
+        (word32)sizeof(ksDeriv), 0, NULL),
+        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    ExpectIntEQ(seen.calls, 0);
+
+    wc_CryptoCb_UnRegisterDevice(KS_TEST_DEVID);
+#endif
+    return EXPECT_RESULT();
+}
+
+int test_wc_KeyStore_Copy(void)
+{
+    EXPECT_DECLS;
+#if defined(WOLF_CRYPTO_CB) && defined(WOLF_CRYPTO_CB_KEYSTORE)
+    KsSeen seen;
+
+    XMEMSET(&seen, 0, sizeof(seen));
+    ExpectIntEQ(wc_CryptoCb_RegisterDevice(KS_TEST_DEVID, KsCb, &seen), 0);
+
+    ExpectIntEQ(wc_KeyStore_Copy(KS_TEST_DEVID,
+        ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES,
+        AES_256_KEY_SIZE, ksOtherRef, (word32)sizeof(ksOtherRef),
+        16, WC_KEYSTORE_ATTR_DECRYPT, ksCallerCtx), 0);
+    ExpectIntEQ(seen.op, WC_KEYSTORE_COPY);
+    ExpectPtrEq(seen.keyRef, ksKeyRef);
+    ExpectIntEQ(seen.keyRefSz, (word32)sizeof(ksKeyRef));
+    ExpectPtrEq(seen.otherRef, ksOtherRef);
+    ExpectIntEQ(seen.otherRefSz, (word32)sizeof(ksOtherRef));
+    ExpectIntEQ(seen.keyType, WC_KEYSTORE_KEY_AES);
+    ExpectIntEQ(seen.keySz, AES_256_KEY_SIZE);
+    ExpectIntEQ(seen.startOffset, 16);
+    ExpectIntEQ(seen.attrs, WC_KEYSTORE_ATTR_DECRYPT);
+    ExpectPtrEq(seen.ctx, ksCallerCtx);
+
+    seen.calls = 0;
+    /* MC/DC arg checks for Copy */
+    ExpectIntEQ(wc_KeyStore_Copy(KS_TEST_DEVID, NULL, (word32)sizeof(ksKeyRef),
+        WC_KEYSTORE_KEY_AES, AES_128_KEY_SIZE, ksOtherRef,
+        (word32)sizeof(ksOtherRef), 0, 0, NULL),
+        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    ExpectIntEQ(wc_KeyStore_Copy(KS_TEST_DEVID, ksKeyRef, 0,
+        WC_KEYSTORE_KEY_AES, AES_128_KEY_SIZE, ksOtherRef,
+        (word32)sizeof(ksOtherRef), 0, 0, NULL),
+        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    ExpectIntEQ(wc_KeyStore_Copy(KS_TEST_DEVID, ksKeyRef,
+        (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES, AES_128_KEY_SIZE,
+        NULL, (word32)sizeof(ksOtherRef), 0, 0, NULL),
+        WC_NO_ERR_TRACE(BAD_FUNC_ARG));
+    ExpectIntEQ(wc_KeyStore_Copy(KS_TEST_DEVID, ksKeyRef,
+        (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES, AES_128_KEY_SIZE,
+        ksOtherRef, 0, 0, 0, NULL), WC_NO_ERR_TRACE(BAD_FUNC_ARG));
     ExpectIntEQ(seen.calls, 0);
 
     wc_CryptoCb_UnRegisterDevice(KS_TEST_DEVID);
@@ -538,6 +675,17 @@ int test_wc_KeyStore_NoDevice(void)
         ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES, 0,
         ksOtherRef, (word32)sizeof(ksOtherRef),
         WC_KDF_TYPE_NONE, ksDeriv, (word32)sizeof(ksDeriv), 0, NULL),
+        WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE));
+    ExpectIntEQ(wc_KeyStore_DeriveKdf(KS_TEST_DEVID,
+        ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES,
+        AES_256_KEY_SIZE, ksOtherRef, (word32)sizeof(ksOtherRef),
+        WC_KDF_TYPE_HKDF, WC_HASH_TYPE_SHA256, ksSalt, (word32)sizeof(ksSalt),
+        ksDeriv, (word32)sizeof(ksDeriv), WC_KEYSTORE_ATTR_DECRYPT, NULL),
+        WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE));
+    ExpectIntEQ(wc_KeyStore_Copy(KS_TEST_DEVID,
+        ksKeyRef, (word32)sizeof(ksKeyRef), WC_KEYSTORE_KEY_AES,
+        AES_128_KEY_SIZE, ksOtherRef, (word32)sizeof(ksOtherRef),
+        0, WC_KEYSTORE_ATTR_DECRYPT, NULL),
         WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE));
     ExpectIntEQ(wc_KeyStore_ImportPlain(KS_TEST_DEVID,
         ksKeyRef, (word32)sizeof(ksKeyRef),
