@@ -47,7 +47,7 @@ void wc_HSE_ReclaimAll(int lockHeld)
     for (mu = 0; mu < WC_HSE_NUM_MU_INSTANCES; mu++) {
         for (ch = 0; ch < WC_HSE_MU_NUM_CHANNELS; ch++) {
             wc_HSE_AbandonedSlot_t reclaimed;
-            reclaimed.active = 0U;
+            reclaimed.active = WC_HSE_SLOT_INACTIVE;
             (void)wc_HSE_TryReclaimAbandoned(mu, ch, &reclaimed,
                                              WC_HSE_RECLAIM_ONLY);
             wc_HSE_FreeReclaimed(&reclaimed);
@@ -79,7 +79,7 @@ int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
     while (1) {
         for (ch = scan[WC_HSE_SCAN_START]; ch < scan[WC_HSE_SCAN_END]; ch++) {
             wc_HSE_AbandonedSlot_t reclaimed;
-            reclaimed.active = 0U;
+            reclaimed.active = WC_HSE_SLOT_INACTIVE;
             if (wc_HSE_TryReclaimAbandoned(muInstance, ch, &reclaimed,
                                            WC_HSE_RECLAIM_CHECK_CLEAN)) {
                 wc_HSE_FreeReclaimed(&reclaimed);

@@ -59,6 +59,9 @@ extern "C" {
     #define WC_HSE_YIELD()  ((void)0)
 #endif
 
+#define WC_HSE_SLOT_INACTIVE  0U
+#define WC_HSE_SLOT_ACTIVE    1U
+
 /* Per-(MU, channel) quarantine record for timed-out requests whose DMA
  * descriptor and bounce/attribute buffer may still be owned by HSE until
  * the late response is drained in wc_MU_AcquireChannel(). */
@@ -79,12 +82,9 @@ WC_HSE_LOCAL void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize,
 #ifdef WC_HSE_ENABLE_SHARED_MEM
 WC_HSE_LOCAL void wc_HSE_ZeroSharedDescriptors(void);
 #define WC_HSE_ZERO_SHARED_DESCRIPTORS()  wc_HSE_ZeroSharedDescriptors()
-/* Shared-mem descriptors are static per-(MU, ch); reject quarantined slots. */
-#define WC_HSE_DESC_IS_STATIC             1
 #else
 /* Heap descriptor mode: no static shared-memory descriptor table to zero. */
 #define WC_HSE_ZERO_SHARED_DESCRIPTORS()  ((void)0)
-#define WC_HSE_DESC_IS_STATIC             0
 #endif
 
 #if defined(WC_HSE_ENABLE_SHARED_MEM) && !defined(WC_HSE_ADMIN_CHANNEL)

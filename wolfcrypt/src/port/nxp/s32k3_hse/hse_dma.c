@@ -51,6 +51,8 @@
 #ifdef WC_HSE_ZERO_COPY_ENABLED
 #define WC_HSE_DMA_LIMIT \
     ((uint32_t)WC_HSE_DMA_REACHABLE_END - (uint32_t)WC_HSE_DMA_REACHABLE_BASE)
+#define WC_HSE_IS_CACHE_ALIGNED(addr, len) \
+    ((((addr) | (len)) & (WC_HSE_CACHE_LINE_BYTES - 1U)) == 0U)
 #endif
 
 #ifdef WC_HSE_NO_ALLOC
@@ -164,7 +166,7 @@ int wc_HSE_CanDma(const void *p, uint32_t len)
         return 0;
     }
 #ifdef WC_HSE_STRICT_CACHE_ALIGN
-    if (((a | len) & (WC_HSE_CACHE_LINE_BYTES - 1U)) != 0U) {
+    if (!WC_HSE_IS_CACHE_ALIGNED(a, len)) {
         return 0;
     }
 #endif

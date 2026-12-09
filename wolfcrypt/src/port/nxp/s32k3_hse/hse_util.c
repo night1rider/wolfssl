@@ -72,6 +72,11 @@ static int s_wc_s32k3_print_mtx_inited = 0;
 static uint32_t s_rtc_baseline = 0;
 #endif
 
+#define WC_HSE_U16_LO_BYTE(v)          ((byte)((v) & 0xFFU))
+#define WC_HSE_U16_HI_BYTE(v)          ((byte)(((v) >> 8) & 0xFFU))
+#define WC_HSE_U16_FROM_BYTES(lo, hi) \
+    ((word16)((word16)(lo) | ((word16)(hi) << 8)))
+
 /* =============================================================================
  *  UART Printf Support
  * ===========================================================================*/
@@ -264,8 +269,8 @@ int wc_HSE_IdSetFlags(byte* id, word16 flags)
     if (id == NULL) {
         return BAD_FUNC_ARG;
     }
-    id[WC_HSE_ID_FLAGS_LO] = (byte)(flags & 0xFFU);
-    id[WC_HSE_ID_FLAGS_HI] = (byte)((flags >> 8) & 0xFFU);
+    id[WC_HSE_ID_FLAGS_LO] = WC_HSE_U16_LO_BYTE(flags);
+    id[WC_HSE_ID_FLAGS_HI] = WC_HSE_U16_HI_BYTE(flags);
     return 0;
 }
 
@@ -274,8 +279,8 @@ word16 wc_HSE_IdGetFlags(const byte* id)
     if (id == NULL) {
         return 0;
     }
-    return (word16)((word16)id[WC_HSE_ID_FLAGS_LO] |
-                    ((word16)id[WC_HSE_ID_FLAGS_HI] << 8));
+    return WC_HSE_U16_FROM_BYTES(id[WC_HSE_ID_FLAGS_LO],
+                                 id[WC_HSE_ID_FLAGS_HI]);
 }
 
 int wc_hse_context_init(wc_HSE_Context_t** hseCtx, uint32_t hseKeySlot,

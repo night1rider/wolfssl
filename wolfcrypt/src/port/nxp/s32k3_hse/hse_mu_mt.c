@@ -35,9 +35,11 @@
  *  File-Scoped Macros, Types & Static Storage
  * ===========================================================================*/
 
-#define WC_HSE_MAX_TICKET_QUEUE  64U
-#define WC_HSE_POOL_STREAM       0
-#define WC_HSE_POOL_CHANNEL      1
+#define WC_HSE_MAX_TICKET_QUEUE          64U
+#define WC_HSE_POOL_STREAM               0
+#define WC_HSE_POOL_CHANNEL              1
+#define WC_HSE_TICKET_BIT(delta)         (1ULL << (delta))
+#define WC_HSE_TICKET_HEAD_CANCELLED(tl) (((tl)->cancelled_mask & 1ULL) != 0ULL)
 
 /* Per-MU FIFO ticket lock. Trailing pad + alignment keep locks[0] and
  * locks[1] on different cache lines. cancelled_mask bit k (1..63) marks a
@@ -230,7 +232,7 @@ void wc_HSE_ReclaimAllAbandoned(void)
         for (ch = 0; ch < WC_HSE_MU_NUM_CHANNELS; ch++) {
             wc_HSE_AbandonedSlot_t reclaimed;
 
-            reclaimed.active = 0U;
+            reclaimed.active = WC_HSE_SLOT_INACTIVE;
             if (wc_LockMutex(&s_mu_mutex[mu]) == 0) {
                 volatile uint8_t* claim = &s_channel_claims[mu].claims[ch];
                 if (*claim == 0) {
@@ -344,7 +346,7 @@ static void wc_HSE_TicketRetireHeadLocked(wc_HSE_TicketLock_t* tl)
     do {
         tl->now_serving++;
         tl->cancelled_mask >>= 1;
-    } while ((tl->cancelled_mask & 1ULL) != 0ULL);
+    } while (WC_HSE_TICKET_HEAD_CANCELLED(tl));
     return;
 }
 
@@ -368,7 +370,7 @@ static int wc_HSE_WaitForTicketTurn(uint8_t muInstance,
         if (waitCount >= WC_HSE_MU_TIMEOUT) {
             if (locked) {
                 uint32_t delta = (uint32_t)(my_ticket - tl->now_serving);
-                tl->cancelled_mask |= (1ULL << delta);
+                tl->cancelled_mask |= WC_HSE_TICKET_BIT(delta);
                 wc_UnLockMutex(&s_mu_mutex[muInstance]);
                 return WC_HW_E;
             }
@@ -401,7 +403,7 @@ static int8_t wc_HSE_TryClaimSlotLocked(
     volatile uint8_t* claims;
     int8_t            slot;
 
-    reclaimedOut->active = 0U;
+    reclaimedOut->active = WC_HSE_SLOT_INACTIVE;
     if (isChannel) {
         claims = s_channel_claims[muInstance].claims;
     }
