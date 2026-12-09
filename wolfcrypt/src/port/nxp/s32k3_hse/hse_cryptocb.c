@@ -30,20 +30,15 @@
 
 #if defined(WOLF_CRYPTO_CB)
 
-static int wc_S32K3_IsChildRngDevId(int devId)
-{
-    switch (devId) {
-        case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0:
-        case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1:
-        case WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0:
-        case WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1:
-        case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0:
-        case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1:
-            return 1;
-        default:
-            return 0;
-    }
-}
+/* =============================================================================
+ *  Helper Declarations
+ * ===========================================================================*/
+
+static int wc_S32K3_IsChildRngDevId(int devId);
+
+/* =============================================================================
+ *  Callable Functions
+ * ===========================================================================*/
 
 int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
 {
@@ -162,6 +157,25 @@ int wc_S32K3_CryptoCb_Free(wc_CryptoInfo* info)
     return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
 }
 #endif
+
+/* =============================================================================
+ *  Helper Functions
+ * ===========================================================================*/
+
+static int wc_S32K3_IsChildRngDevId(int devId)
+{
+    switch (devId) {
+        case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0:
+        case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1:
+        case WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0:
+        case WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1:
+        case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0:
+        case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1:
+            return 1;
+        default:
+            return 0;
+    }
+}
 
 #else
     #error "WOLF_CRYPTO_CB is not defined, S32K3 HSE Port is not supported"

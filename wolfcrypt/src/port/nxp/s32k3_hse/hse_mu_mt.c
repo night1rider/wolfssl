@@ -31,6 +31,10 @@
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_port.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 
+/* =============================================================================
+ *  File-Scoped Macros, Types & Static Storage
+ * ===========================================================================*/
+
 #define WC_HSE_MAX_TICKET_QUEUE  64U
 #define WC_HSE_POOL_STREAM       0
 #define WC_HSE_POOL_CHANNEL      1
@@ -74,13 +78,42 @@ typedef struct {
 
 static wc_HSE_FlightCounter_t s_channel_flight_count[WC_HSE_NUM_MU_INSTANCES];
 
-static void wc_HSE_ProbeChannelSaturation(uint8_t muInstance);
 #define WC_HSE_PROBE_CHANNEL_SATURATION(mu, isCh) \
     do { if (isCh) { wc_HSE_ProbeChannelSaturation(mu); } } while (0)
 #else
 /* Debug ticket instrumentation disabled: skip channel saturation probe. */
 #define WC_HSE_PROBE_CHANNEL_SATURATION(mu, isCh)  ((void)0)
 #endif /* WOLFSSL_S32K3_DEBUG_TICKETS */
+
+/* =============================================================================
+ *  Helper Declarations
+ * ===========================================================================*/
+
+#ifdef WOLFSSL_S32K3_DEBUG_TICKETS
+static uint32_t wc_HSE_DebugReadTicket(const wc_HSE_TicketLock_t* locks,
+                                       uint8_t muInstance);
+static void     wc_HSE_ResetTicketLock(wc_HSE_TicketLock_t *lock,
+                                       uint32_t value);
+static void     wc_HSE_ProbeChannelSaturation(uint8_t muInstance);
+#endif
+static void   wc_HSE_TicketRetireHeadLocked(wc_HSE_TicketLock_t* tl);
+static int    wc_HSE_WaitForTicketTurn(uint8_t muInstance,
+                                       wc_HSE_TicketLock_t* tl,
+                                       uint32_t my_ticket,
+                                       uint32_t* waitCountOut);
+static int8_t wc_HSE_TryClaimSlotLocked(uint8_t muInstance, int isChannel,
+                                        int8_t scanStart, int8_t scanEnd,
+                                        wc_HSE_TicketLock_t* tl,
+                                        wc_HSE_AbandonedSlot_t* reclaimedOut);
+static int    wc_HSE_AcquirePooledSlot(uint8_t muInstance, int isChannel,
+                                       int8_t scanStart, int8_t scanEnd,
+                                       int8_t* outSlot);
+static void   wc_HSE_ReleaseSlot(uint8_t muInstance, int isChannel,
+                                 int8_t slot);
+
+/* =============================================================================
+ *  Callable Functions
+ * ===========================================================================*/
 
 int wc_HSE_InitMuMutexes(void)
 {
@@ -113,15 +146,6 @@ void wc_HSE_DeInitMuMutexes(void)
 }
 
 #ifdef WOLFSSL_S32K3_DEBUG_TICKETS
-static uint32_t wc_HSE_DebugReadTicket(const wc_HSE_TicketLock_t* locks,
-                                       uint8_t muInstance)
-{
-    if (muInstance >= WC_HSE_NUM_MU_INSTANCES) {
-        return 0U;
-    }
-    return locks[muInstance].next_ticket;
-}
-
 uint32_t wc_HSE_DebugChannelTickets(uint8_t muInstance)
 {
     return wc_HSE_DebugReadTicket(s_channel_locks, muInstance);
@@ -154,14 +178,6 @@ int wc_debug_channel_flight_hse(uint8_t muInstance, int cmd, uint32_t *out)
     return BAD_FUNC_ARG;
 }
 
-static void wc_HSE_ResetTicketLock(wc_HSE_TicketLock_t *lock, uint32_t value)
-{
-    lock->next_ticket    = value;
-    lock->now_serving    = value;
-    lock->cancelled_mask = 0ULL;
-    return;
-}
-
 void wc_HSE_DebugSeedTickets(uint8_t muInstance, uint32_t value)
 {
     if (muInstance >= WC_HSE_NUM_MU_INSTANCES || !s_mu_mutex_init) {
@@ -179,22 +195,6 @@ void wc_HSE_DebugSeedTickets(uint8_t muInstance, uint32_t value)
     wc_HSE_ResetTicketLock(&s_stream_locks[muInstance], value);
 
     wc_UnLockMutex(&s_mu_mutex[muInstance]);
-    return;
-}
-
-static void wc_HSE_ProbeChannelSaturation(uint8_t muInstance)
-{
-    int8_t scan_ch;
-
-    for (scan_ch = (int8_t)WC_HSE_AUTO_SCAN_FIRST;
-         scan_ch <= (int8_t)WC_HSE_AUTO_SCAN_LAST;
-         scan_ch++) {
-        if (s_channel_claims[muInstance].claims[scan_ch] == 0) {
-            return;
-        }
-    }
-    (void)wc_debug_channel_flight_hse(muInstance,
-                                      WC_HSE_DEBUG_FLIGHT_INCREMENT, NULL);
     return;
 }
 #endif /* WOLFSSL_S32K3_DEBUG_TICKETS */
@@ -253,6 +253,88 @@ void wc_HSE_ReclaimAllAbandoned(void)
     }
     return;
 }
+
+int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
+                         int8_t* outChannel)
+{
+    int8_t scan[2];
+    int    ret;
+
+    ret = wc_HSE_ValidateChannelAcquire(muInstance, requestedCh, outChannel,
+                                        scan);
+    if (ret != 0) {
+        return ret;
+    }
+
+    return wc_HSE_AcquirePooledSlot(muInstance, WC_HSE_POOL_CHANNEL,
+                                    scan[WC_HSE_SCAN_START],
+                                    scan[WC_HSE_SCAN_END], outChannel);
+}
+
+void wc_MU_ReleaseChannel(uint8_t muInstance, int8_t channel)
+{
+    wc_HSE_ReleaseSlot(muInstance, WC_HSE_POOL_CHANNEL, channel);
+    return;
+}
+
+int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
+{
+    if (outStreamId == NULL || muInstance >= WC_HSE_NUM_MU_INSTANCES) {
+        return BAD_FUNC_ARG;
+    }
+    if (wc_HSE_IsInitialized() == 0U) {
+        return WC_HW_E;
+    }
+
+    return wc_HSE_AcquirePooledSlot(muInstance, WC_HSE_POOL_STREAM, 0,
+                                    (int8_t)WC_HSE_STREAMS_PER_MU,
+                                    outStreamId);
+}
+
+void wc_HSE_ReleaseStream(uint8_t muInstance, int8_t streamId)
+{
+    wc_HSE_ReleaseSlot(muInstance, WC_HSE_POOL_STREAM, streamId);
+    return;
+}
+
+/* =============================================================================
+ *  Helper Functions
+ * ===========================================================================*/
+
+#ifdef WOLFSSL_S32K3_DEBUG_TICKETS
+static uint32_t wc_HSE_DebugReadTicket(const wc_HSE_TicketLock_t* locks,
+                                       uint8_t muInstance)
+{
+    if (muInstance >= WC_HSE_NUM_MU_INSTANCES) {
+        return 0U;
+    }
+    return locks[muInstance].next_ticket;
+}
+
+static void wc_HSE_ResetTicketLock(wc_HSE_TicketLock_t *lock, uint32_t value)
+{
+    lock->next_ticket    = value;
+    lock->now_serving    = value;
+    lock->cancelled_mask = 0ULL;
+    return;
+}
+
+static void wc_HSE_ProbeChannelSaturation(uint8_t muInstance)
+{
+    int8_t scan_ch;
+
+    for (scan_ch = (int8_t)WC_HSE_AUTO_SCAN_FIRST;
+         scan_ch <= (int8_t)WC_HSE_AUTO_SCAN_LAST;
+         scan_ch++) {
+        if (s_channel_claims[muInstance].claims[scan_ch] == 0) {
+            return;
+        }
+    }
+    (void)wc_debug_channel_flight_hse(muInstance,
+                                      WC_HSE_DEBUG_FLIGHT_INCREMENT, NULL);
+    return;
+}
+#endif /* WOLFSSL_S32K3_DEBUG_TICKETS */
 
 /* Caller holds s_mu_mutex[muInstance] and owns head-of-queue ticket (or is the
  * sole head owner retiring under a broken mutex). Advance now_serving past our
@@ -417,23 +499,6 @@ static int wc_HSE_AcquirePooledSlot(uint8_t muInstance, int isChannel,
     }
 }
 
-int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
-                         int8_t* outChannel)
-{
-    int8_t scan[2];
-    int    ret;
-
-    ret = wc_HSE_ValidateChannelAcquire(muInstance, requestedCh, outChannel,
-                                        scan);
-    if (ret != 0) {
-        return ret;
-    }
-
-    return wc_HSE_AcquirePooledSlot(muInstance, WC_HSE_POOL_CHANNEL,
-                                    scan[WC_HSE_SCAN_START],
-                                    scan[WC_HSE_SCAN_END], outChannel);
-}
-
 static void wc_HSE_ReleaseSlot(uint8_t muInstance, int isChannel, int8_t slot)
 {
     volatile uint8_t* claim;
@@ -461,32 +526,6 @@ static void wc_HSE_ReleaseSlot(uint8_t muInstance, int isChannel, int8_t slot)
     }
     *claim = 0;
     wc_UnLockMutex(&s_mu_mutex[muInstance]);
-    return;
-}
-
-void wc_MU_ReleaseChannel(uint8_t muInstance, int8_t channel)
-{
-    wc_HSE_ReleaseSlot(muInstance, WC_HSE_POOL_CHANNEL, channel);
-    return;
-}
-
-int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
-{
-    if (outStreamId == NULL || muInstance >= WC_HSE_NUM_MU_INSTANCES) {
-        return BAD_FUNC_ARG;
-    }
-    if (wc_HSE_IsInitialized() == 0U) {
-        return WC_HW_E;
-    }
-
-    return wc_HSE_AcquirePooledSlot(muInstance, WC_HSE_POOL_STREAM, 0,
-                                    (int8_t)WC_HSE_STREAMS_PER_MU,
-                                    outStreamId);
-}
-
-void wc_HSE_ReleaseStream(uint8_t muInstance, int8_t streamId)
-{
-    wc_HSE_ReleaseSlot(muInstance, WC_HSE_POOL_STREAM, streamId);
     return;
 }
 

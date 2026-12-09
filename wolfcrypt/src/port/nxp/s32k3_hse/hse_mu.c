@@ -80,15 +80,23 @@ typedef struct {
                           (WC_HSE_MU_NUM_CHANNELS * sizeof(uint32_t))];
 } WC_HSE_ALIGNED(WC_HSE_CACHE_LINE_BYTES) wc_HSE_ChannelResponseRow_t;
 
+typedef struct {
+    IRQn_Type                 irqn;
+    IntCtrl_Ip_IrqHandlerType handler;
+} wc_HSE_MuIrqMap_t;
+
 static struct {
     wc_HSE_SignalFlagRow_t      flags[WC_HSE_NUM_MU_INSTANCES];
     wc_HSE_ChannelResponseRow_t resp[WC_HSE_NUM_MU_INSTANCES];
 } s_muRx;
 
-static WC_INLINE void wc_HSE_MuRxPreArm(uint8_t muInstance, int8_t channel,
-                                        uint32_t chMask);
-static void wc_HSE_MuRxInit(void);
-static void wc_HSE_MuRxDeInit(void);
+static const wc_HSE_MuIrqMap_t s_muIrqs[WC_HSE_NUM_MU_INSTANCES] = {
+    { HSE_MU0_RX_IRQn, &wc_HSE_MU0_IRQHandler }
+#if (WC_HSE_NUM_MU_INSTANCES >= 2)
+    , { HSE_MU1_RX_IRQn, &wc_HSE_MU1_IRQHandler }
+#endif
+};
+
 #define WC_HSE_MU_RX_PRE_ARM(mu, ch, mask)  wc_HSE_MuRxPreArm(mu, ch, mask)
 #define WC_HSE_MU_RX_INIT()                 wc_HSE_MuRxInit()
 #define WC_HSE_MU_RX_DEINIT()               wc_HSE_MuRxDeInit()
@@ -100,7 +108,6 @@ static void wc_HSE_MuRxDeInit(void);
 #endif /* !WC_HSE_DISABLE_IRQ */
 
 #ifndef WC_HSE_NO_DFLASH_WAIT
-static int wc_HSE_WaitDflashIfNeeded(const wc_hseSrvDescriptor_t *pDescriptor);
 #define WC_HSE_WAIT_DFLASH_IF_NEEDED(pDesc)  wc_HSE_WaitDflashIfNeeded(pDesc)
 #else
 /* Data-flash busy wait disabled: nothing to poll before MU TX. */
@@ -112,105 +119,43 @@ static wc_HSE_AbandonedSlot_t
     s_abandoned[WC_HSE_NUM_MU_INSTANCES][WC_HSE_MU_NUM_CHANNELS];
 
 /* =============================================================================
- *  MU Receive Transport (IRQ vs Polling)
+ *  Helper Declarations
  * ===========================================================================*/
 
-static uint32_t wc_MU_GetChannelBase(uint8_t muInstance, int8_t channel)
-{
-    if ((uint8_t)channel >= WC_HSE_MU_NUM_CHANNELS) {
-        return 0U;
-    }
-    return wc_MU_GetBaseAddr(muInstance);
-}
+static uint32_t wc_MU_GetChannelBase(uint8_t muInstance, int8_t channel);
+static int      wc_HSE_WaitRegBitsSet(uint32_t regAddr, uint32_t mask,
+                                      uint32_t timeout);
+static int      wc_HSE_WaitHseStatusBit(uint8_t muInstance, uint16_t statusBit,
+                                        uint32_t timeout);
+static int      wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
+                                    uint32_t muBase, uint32_t mask);
+static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
+                                uint32_t muBase);
+#ifndef WC_HSE_DISABLE_IRQ
+static WC_INLINE void wc_HSE_MuRxPreArm(uint8_t muInstance, int8_t channel,
+                                        uint32_t chMask);
+static void     wc_HSE_MuRxInit(void);
+static void     wc_HSE_MuRxDeInit(void);
+#endif
+static uint8_t  wc_MU_ReadChannelBit(uint8_t muInstance, int8_t channel,
+                                     uint32_t regOffset);
+static int      wc_MU_WaitTxReady(uint32_t muBase, uint32_t chMask);
+static int      wc_HSE_SrvUsesRng(uint32_t srvId);
+static int      wc_HSE_RNG_retry(uint8_t muInstance, uint32_t response,
+                                 uint32_t srvId);
+#ifndef WC_HSE_NO_DFLASH_WAIT
+static int      wc_HSE_SrvUsesDflash(const wc_hseSrvDescriptor_t *pDescriptor);
+static int      wc_HSE_WaitDflashIfNeeded(
+                    const wc_hseSrvDescriptor_t *pDescriptor);
+#endif
+static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen);
+static void     wc_HSE_DisableAllMuInterrupts(void);
 
-/* Poll a 32-bit MMIO register until any bit in mask sets, yielding each lap. */
-static int wc_HSE_WaitRegBitsSet(uint32_t regAddr, uint32_t mask,
-                                 uint32_t timeout)
-{
-    uint32_t count = 0;
-
-    while ((WC_MU_REG_READ32(regAddr) & mask) == 0UL) {
-        count++;
-        if (count >= timeout) {
-            return -1;
-        }
-        WC_HSE_YIELD();
-    }
-    return 0;
-}
-
-/* Wait for a bit in the HSE status field (upper 16 bits of MU FSR). */
-static int wc_HSE_WaitHseStatusBit(uint8_t muInstance, uint16_t statusBit,
-                                   uint32_t timeout)
-{
-    uint32_t fsrAddr = wc_MU_GetBaseAddr(muInstance) + WC_MU_FSR_OFFSET;
-    uint32_t mask    = ((uint32_t)statusBit) << WC_HSE_FSR_HSE_STATUS_SHIFT;
-
-    return wc_HSE_WaitRegBitsSet(fsrAddr, mask, timeout);
-}
+/* =============================================================================
+ *  Callable Functions
+ * ===========================================================================*/
 
 #ifndef WC_HSE_DISABLE_IRQ
-static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
-                               uint32_t muBase, uint32_t mask)
-{
-    volatile uint8_t* flag = &s_muRx.flags[muInstance].flags[channel];
-    uint32_t rsr;
-    uint32_t primask;
-    int      drained = 0;
-
-    WC_HSE_IRQ_SAVE_DISABLE(primask);
-    rsr = WC_MU_REG_READ32(muBase + WC_MU_RSR_OFFSET);
-    if ((rsr & mask) != 0UL) {
-        (void)WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
-        WC_MU_REG_WRITE32(muBase + WC_MU_RCR_OFFSET,
-                          WC_MU_REG_READ32(muBase + WC_MU_RCR_OFFSET) & ~mask);
-        drained = 1;
-    }
-    else if (*flag != 0) {
-        /* Late ISR already drained RR and masked RCR. */
-        drained = 1;
-    }
-    if (drained) {
-        *flag = 0;
-    }
-    WC_HSE_IRQ_RESTORE(primask);
-    return drained;
-}
-
-static WC_INLINE void wc_HSE_MuRxPreArm(uint8_t muInstance, int8_t channel,
-                                        uint32_t chMask)
-{
-    /* Pre-arm the IRQ wait before writing TR to prevent a missed-edge race. */
-    s_muRx.flags[muInstance].flags[channel] = 0;
-    WC_HSE_BARRIER_DSB();
-    wc_MU_EnableInterrupts(muInstance, WC_MU_INT_RESPONSE, chMask);
-    WC_HSE_BARRIER_DSB();
-    return;
-}
-
-static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
-                                uint32_t muBase)
-{
-    volatile uint8_t*  flag = &s_muRx.flags[muInstance].flags[channel];
-    volatile uint32_t* respSlot = &s_muRx.resp[muInstance].resp[channel];
-    uint32_t response;
-    uint32_t count = 0;
-
-    (void)muBase;
-    while (*flag == 0) {
-        count++;
-        if (count >= WC_HSE_MU_IRQ_TIMEOUT) {
-            WOLFSSL_HSE_DEBUG_PRINTF(
-                "ERROR: MU IRQ Receive timeout on channel %d\n", channel);
-            return WC_HSE_SRV_RSP_TIMEOUT;
-        }
-        WC_HSE_YIELD();
-    }
-    response = *respSlot;
-    *flag = 0;
-    return response;
-}
-
 WC_NO_INLINE void wc_HSE_MU_IRQHandler(uint8_t muInstance)
 {
     uint32_t muBase;
@@ -254,74 +199,7 @@ void wc_HSE_MU1_IRQHandler(void)
     return;
 }
 #endif
-
-static void wc_HSE_MuRxInit(void)
-{
-    static const struct {
-        IRQn_Type                 irqn;
-        IntCtrl_Ip_IrqHandlerType handler;
-    } muIrqs[WC_HSE_NUM_MU_INSTANCES] = {
-        { HSE_MU0_RX_IRQn, &wc_HSE_MU0_IRQHandler }
-#if (WC_HSE_NUM_MU_INSTANCES >= 2)
-        , { HSE_MU1_RX_IRQn, &wc_HSE_MU1_IRQHandler }
-#endif
-    };
-    uint8_t  mu;
-    uint32_t responseMask =
-        ((1UL << (WC_HSE_AUTO_SCAN_LAST + 1)) - 1UL) &
-        ~((1UL << WC_HSE_AUTO_SCAN_FIRST) - 1UL);
-
-    /* Install handlers and set NVIC priority before unmasking MU RCR bits so
-     * stale responses cannot dispatch to a prior vector. */
-    for (mu = 0; mu < WC_HSE_NUM_MU_INSTANCES; mu++) {
-        IntCtrl_Ip_InstallHandler(muIrqs[mu].irqn, muIrqs[mu].handler,
-                                  NULL_PTR);
-        IntCtrl_Ip_SetPriority(muIrqs[mu].irqn, WC_HSE_MU_IRQ_PRIO);
-        wc_MU_EnableInterrupts(mu, WC_MU_INT_RESPONSE, responseMask);
-        IntCtrl_Ip_EnableIrq(muIrqs[mu].irqn);
-    }
-    return;
-}
-
-static void wc_HSE_MuRxDeInit(void)
-{
-    wc_ForceZero((void*)&s_muRx, sizeof(s_muRx));
-    return;
-}
-#else /* WC_HSE_DISABLE_IRQ (polling mode) */
-static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
-                               uint32_t muBase, uint32_t mask)
-{
-    uint32_t rsr;
-
-    (void)muInstance;
-    rsr = WC_MU_REG_READ32(muBase + WC_MU_RSR_OFFSET);
-    if ((rsr & mask) != 0UL) {
-        (void)WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
-        return 1;
-    }
-    return 0;
-}
-
-static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
-                                uint32_t muBase)
-{
-    uint32_t chMask = 1UL << (uint32_t)channel;
-
-    (void)muInstance;
-    if (wc_HSE_WaitRegBitsSet(muBase + WC_MU_RSR_OFFSET, chMask,
-                              WC_HSE_MU_TIMEOUT) != 0) {
-        WOLFSSL_HSE_DEBUG_PRINTF(
-            "ERROR: MU Receive timeout on channel %d\n", channel);
-        return WC_HSE_SRV_RSP_TIMEOUT;
-    }
-    return WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
-}
 #endif /* !WC_HSE_DISABLE_IRQ */
-
-/* =============================================================================
- *  MU Timeout Quarantine & Descriptor Preparation
- * ===========================================================================*/
 
 int wc_HSE_ValidateChannelAcquire(uint8_t muInstance, int8_t requestedCh,
                                   const int8_t* outChannel, int8_t outScan[2])
@@ -430,22 +308,6 @@ volatile wc_hseSrvDescriptor_t*
     return wc_HSE_AllocDescriptor(serviceId, muInstance, channel, heap);
 }
 
-/* =============================================================================
- *  MU Register Access, Interrupts & Request Dispatch
- * ===========================================================================*/
-
-static uint8_t wc_MU_ReadChannelBit(uint8_t muInstance, int8_t channel,
-                                    uint32_t regOffset)
-{
-    uint32_t muBase = wc_MU_GetChannelBase(muInstance, channel);
-
-    if (muBase == 0U) {
-        return 0U;
-    }
-    return (uint8_t)((WC_MU_REG_READ32(muBase + regOffset) >>
-                      (uint32_t)channel) & 1UL);
-}
-
 uint8_t wc_MU_IsTransmitReady(uint8_t muInstance, int8_t channel)
 {
     return wc_MU_ReadChannelBit(muInstance, channel, WC_MU_TSR_OFFSET);
@@ -503,23 +365,6 @@ void wc_MU_SetInterruptMask(uint8_t muInstance,
     return;
 }
 
-/* Wait for both TX register empty (TSR) and channel not busy (FSR) before
- * submitting, which is required when reusing a channel across multi-chunk
- * calls or transient retries. */
-static int wc_MU_WaitTxReady(uint32_t muBase, uint32_t chMask)
-{
-    uint32_t count = 0;
-
-    while (!WC_MU_TX_IDLE(muBase, chMask)) {
-        count++;
-        if (count >= WC_HSE_MU_TIMEOUT) {
-            return -1;
-        }
-        WC_HSE_YIELD();
-    }
-    return 0;
-}
-
 int wc_MU_SendRequest(uint8_t muInstance, int8_t channel,
                       wc_hseSrvDescriptor_t *pDescriptor)
 {
@@ -565,6 +410,340 @@ uint16_t wc_HSE_MU_GetHseStatus(uint8_t muInstance)
     fsr = WC_MU_REG_READ32(muBase + WC_MU_FSR_OFFSET);
     return (uint16_t)((fsr & WC_HSE_FSR_HSE_STATUS_MASK) >>
                       WC_HSE_FSR_HSE_STATUS_SHIFT);
+}
+
+int wc_HSE_SendServiceRequest(uint8_t muInstance,
+                              int8_t  requestedCh,
+                              wc_hseSrvDescriptor_t *pDescriptor,
+                              uint32_t *pResponse)
+{
+    int retry;
+
+    if (pResponse == NULL) {
+        return -1;
+    }
+    *pResponse = WC_HSE_SRV_RSP_GENERAL_ERROR;
+    if (pDescriptor == NULL ||
+        wc_MU_GetChannelBase(muInstance, requestedCh) == 0U ||
+        s_hseInitialized == 0U) {
+        return -1;
+    }
+    /* Fail closed if this channel is quarantined after a prior timeout so a
+     * retry on a still-held channel cannot match a stale response or alias
+     * in-flight HSE DMA. */
+    WC_HSE_MEMORY_BARRIER();
+    if (s_abandoned[muInstance][requestedCh].active) {
+        return -1;
+    }
+
+    retry = 0;
+    while (1) {
+        /* Always maintain the cache. External callers passing cacheable
+         * descriptors must ensure WC_HSE_CACHE_LINE_BYTES alignment and
+         * line-isolated storage (see hse_port.h). */
+        WC_HSE_CACHE_CLEAN(pDescriptor, sizeof(wc_hseSrvDescriptor_t));
+        WC_HSE_MEMORY_BARRIER();
+
+        *pResponse = WC_HSE_SRV_RSP_GENERAL_ERROR;
+        if (WC_HSE_WAIT_DFLASH_IF_NEEDED(pDescriptor) != 0 ||
+            wc_MU_SendRequest(muInstance, requestedCh, pDescriptor) != 0) {
+            return -1;
+        }
+        *pResponse = wc_MU_ReceiveResponse(muInstance, requestedCh);
+
+        WC_HSE_MEMORY_BARRIER();
+        if (*pResponse == WC_HSE_SRV_RSP_TIMEOUT) {
+            /* Leave descriptor untouched while HSE may still own it. */
+            return -1;
+        }
+        WC_HSE_CACHE_INVALIDATE(pDescriptor, sizeof(wc_hseSrvDescriptor_t));
+
+        if ((retry + 1 >= WC_HSE_RNG_RETRY_MAX) ||
+            !wc_HSE_RNG_retry(muInstance, *pResponse, pDescriptor->srvId)) {
+            break;
+        }
+        retry++;
+        WOLFSSL_HSE_DEBUG_PRINTF(
+            "HSE srv 0x%08X RNG-busy on MU%u: retry %d/%d\n",
+            (unsigned)pDescriptor->srvId, (unsigned)muInstance,
+            retry, WC_HSE_RNG_RETRY_MAX);
+    }
+
+    WOLFSSL_HSE_SRVRSP_DEBUG_PRINTF(
+        "HSE srv 0x%08X on MU%u: response=0x%08X\n",
+        (unsigned)pDescriptor->srvId, (unsigned)muInstance,
+        (unsigned)*pResponse);
+
+    if (*pResponse == WC_HSE_SRV_RSP_OK) {
+        return 0;
+    }
+    return -1;
+}
+
+uint32_t wc_HSE_GetFwVersion(uint8_t* pMajor, uint8_t* pMinor, uint16_t* pPatch)
+{
+    wc_hseAttrFwVersion_t fwVersion;
+    uint32_t rsp;
+
+    if ((pMajor == NULL) || (pMinor == NULL) || (pPatch == NULL)) {
+        return (uint32_t)BAD_FUNC_ARG;
+    }
+
+    rsp = wc_HSE_GetAttr(HSE_FW_VERSION_ATTR_ID, &fwVersion,
+                         (uint32_t)sizeof(fwVersion));
+    if (rsp != WC_HSE_SRV_RSP_OK) {
+        return rsp;
+    }
+
+    *pMajor = fwVersion.majorVersion;
+    *pMinor = fwVersion.minorVersion;
+    *pPatch = fwVersion.patchVersion;
+    return WC_HSE_SRV_RSP_OK;
+}
+
+uint32_t wc_HSE_GetLifecycle(uint8_t* lifecycleState)
+{
+    if (lifecycleState == NULL) {
+        return (uint32_t)BAD_FUNC_ARG;
+    }
+    return wc_HSE_GetAttr(HSE_SECURE_LIFECYCLE_ATTR_ID, lifecycleState,
+                          (uint32_t)sizeof(wc_hseAttrSecureLifecycle_t));
+}
+
+unsigned int wc_HSE_IsInitialized(void)
+{
+    return s_hseInitialized;
+}
+
+unsigned int wc_HSE_Init(void)
+{
+    unsigned int ok = 0U;
+
+    /* Lock-free fast path once initialized. */
+    if (s_hseInitialized) {
+        return 1U;
+    }
+    if (wolfSSL_CryptHwMutexLock() != 0) {
+        return 0U;
+    }
+    if (s_hseInitialized) {
+        ok = 1U;
+    }
+    else if (wc_HSE_WaitHseStatusBit(0, WC_HSE_STATUS_INIT_OK,
+                                     WC_HSE_INIT_TIMEOUT) == 0) {
+        WC_HSE_ZERO_SHARED_DESCRIPTORS();
+        if (WC_HSE_INIT_MU_MUTEXES() == 0) {
+            wc_HSE_DisableAllMuInterrupts();
+            WC_HSE_MU_RX_INIT();
+            WC_HSE_MEMORY_BARRIER();
+            s_hseInitialized = 1U;
+            ok = 1U;
+        }
+    }
+
+    wolfSSL_CryptHwMutexUnLock();
+    return ok;
+}
+
+void wc_HSE_DeInit(void)
+{
+    if (wolfSSL_CryptHwMutexLock() != 0) {
+        return;
+    }
+    if (s_hseInitialized) {
+        WC_HSE_DEINIT_RECLAIM_ABANDONED();
+        wc_HSE_DisableAllMuInterrupts();
+        WC_HSE_MU_RX_DEINIT();
+        WC_HSE_DEINIT_MU_MUTEXES();
+        WC_HSE_MEMORY_BARRIER();
+        s_hseInitialized = 0U;
+    }
+    wolfSSL_CryptHwMutexUnLock();
+    return;
+}
+
+/* =============================================================================
+ *  Helper Functions
+ * ===========================================================================*/
+
+static uint32_t wc_MU_GetChannelBase(uint8_t muInstance, int8_t channel)
+{
+    if ((uint8_t)channel >= WC_HSE_MU_NUM_CHANNELS) {
+        return 0U;
+    }
+    return wc_MU_GetBaseAddr(muInstance);
+}
+
+/* Poll a 32-bit MMIO register until any bit in mask sets, yielding each lap. */
+static int wc_HSE_WaitRegBitsSet(uint32_t regAddr, uint32_t mask,
+                                 uint32_t timeout)
+{
+    uint32_t count = 0;
+
+    while ((WC_MU_REG_READ32(regAddr) & mask) == 0UL) {
+        count++;
+        if (count >= timeout) {
+            return -1;
+        }
+        WC_HSE_YIELD();
+    }
+    return 0;
+}
+
+/* Wait for a bit in the HSE status field (upper 16 bits of MU FSR). */
+static int wc_HSE_WaitHseStatusBit(uint8_t muInstance, uint16_t statusBit,
+                                   uint32_t timeout)
+{
+    uint32_t fsrAddr = wc_MU_GetBaseAddr(muInstance) + WC_MU_FSR_OFFSET;
+    uint32_t mask    = ((uint32_t)statusBit) << WC_HSE_FSR_HSE_STATUS_SHIFT;
+
+    return wc_HSE_WaitRegBitsSet(fsrAddr, mask, timeout);
+}
+
+#ifndef WC_HSE_DISABLE_IRQ
+static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
+                               uint32_t muBase, uint32_t mask)
+{
+    volatile uint8_t* flag = &s_muRx.flags[muInstance].flags[channel];
+    uint32_t rsr;
+    uint32_t primask;
+    int      drained = 0;
+
+    WC_HSE_IRQ_SAVE_DISABLE(primask);
+    rsr = WC_MU_REG_READ32(muBase + WC_MU_RSR_OFFSET);
+    if ((rsr & mask) != 0UL) {
+        (void)WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
+        WC_MU_REG_WRITE32(muBase + WC_MU_RCR_OFFSET,
+                          WC_MU_REG_READ32(muBase + WC_MU_RCR_OFFSET) & ~mask);
+        drained = 1;
+    }
+    else if (*flag != 0) {
+        /* Late ISR already drained RR and masked RCR. */
+        drained = 1;
+    }
+    if (drained) {
+        *flag = 0;
+    }
+    WC_HSE_IRQ_RESTORE(primask);
+    return drained;
+}
+
+static WC_INLINE void wc_HSE_MuRxPreArm(uint8_t muInstance, int8_t channel,
+                                        uint32_t chMask)
+{
+    /* Pre-arm the IRQ wait before writing TR to prevent a missed-edge race. */
+    s_muRx.flags[muInstance].flags[channel] = 0;
+    WC_HSE_BARRIER_DSB();
+    wc_MU_EnableInterrupts(muInstance, WC_MU_INT_RESPONSE, chMask);
+    WC_HSE_BARRIER_DSB();
+    return;
+}
+
+static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
+                                uint32_t muBase)
+{
+    volatile uint8_t*  flag = &s_muRx.flags[muInstance].flags[channel];
+    volatile uint32_t* respSlot = &s_muRx.resp[muInstance].resp[channel];
+    uint32_t response;
+    uint32_t count = 0;
+
+    (void)muBase;
+    while (*flag == 0) {
+        count++;
+        if (count >= WC_HSE_MU_IRQ_TIMEOUT) {
+            WOLFSSL_HSE_DEBUG_PRINTF(
+                "ERROR: MU IRQ Receive timeout on channel %d\n", channel);
+            return WC_HSE_SRV_RSP_TIMEOUT;
+        }
+        WC_HSE_YIELD();
+    }
+    response = *respSlot;
+    *flag = 0;
+    return response;
+}
+
+static void wc_HSE_MuRxInit(void)
+{
+    uint8_t  mu;
+    uint32_t responseMask =
+        ((1UL << (WC_HSE_AUTO_SCAN_LAST + 1)) - 1UL) &
+        ~((1UL << WC_HSE_AUTO_SCAN_FIRST) - 1UL);
+
+    /* Install handlers and set NVIC priority before unmasking MU RCR bits so
+     * stale responses cannot dispatch to a prior vector. */
+    for (mu = 0; mu < WC_HSE_NUM_MU_INSTANCES; mu++) {
+        IntCtrl_Ip_InstallHandler(s_muIrqs[mu].irqn, s_muIrqs[mu].handler,
+                                  NULL_PTR);
+        IntCtrl_Ip_SetPriority(s_muIrqs[mu].irqn, WC_HSE_MU_IRQ_PRIO);
+        wc_MU_EnableInterrupts(mu, WC_MU_INT_RESPONSE, responseMask);
+        IntCtrl_Ip_EnableIrq(s_muIrqs[mu].irqn);
+    }
+    return;
+}
+
+static void wc_HSE_MuRxDeInit(void)
+{
+    wc_ForceZero((void*)&s_muRx, sizeof(s_muRx));
+    return;
+}
+#else /* WC_HSE_DISABLE_IRQ (polling mode) */
+static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
+                               uint32_t muBase, uint32_t mask)
+{
+    uint32_t rsr;
+
+    (void)muInstance;
+    rsr = WC_MU_REG_READ32(muBase + WC_MU_RSR_OFFSET);
+    if ((rsr & mask) != 0UL) {
+        (void)WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
+        return 1;
+    }
+    return 0;
+}
+
+static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
+                                uint32_t muBase)
+{
+    uint32_t chMask = 1UL << (uint32_t)channel;
+
+    (void)muInstance;
+    if (wc_HSE_WaitRegBitsSet(muBase + WC_MU_RSR_OFFSET, chMask,
+                              WC_HSE_MU_TIMEOUT) != 0) {
+        WOLFSSL_HSE_DEBUG_PRINTF(
+            "ERROR: MU Receive timeout on channel %d\n", channel);
+        return WC_HSE_SRV_RSP_TIMEOUT;
+    }
+    return WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
+}
+#endif /* !WC_HSE_DISABLE_IRQ */
+
+static uint8_t wc_MU_ReadChannelBit(uint8_t muInstance, int8_t channel,
+                                    uint32_t regOffset)
+{
+    uint32_t muBase = wc_MU_GetChannelBase(muInstance, channel);
+
+    if (muBase == 0U) {
+        return 0U;
+    }
+    return (uint8_t)((WC_MU_REG_READ32(muBase + regOffset) >>
+                      (uint32_t)channel) & 1UL);
+}
+
+/* Wait for both TX register empty (TSR) and channel not busy (FSR) before
+ * submitting, which is required when reusing a channel across multi-chunk
+ * calls or transient retries. */
+static int wc_MU_WaitTxReady(uint32_t muBase, uint32_t chMask)
+{
+    uint32_t count = 0;
+
+    while (!WC_MU_TX_IDLE(muBase, chMask)) {
+        count++;
+        if (count >= WC_HSE_MU_TIMEOUT) {
+            return -1;
+        }
+        WC_HSE_YIELD();
+    }
+    return 0;
 }
 
 static int wc_HSE_SrvUsesRng(uint32_t srvId)
@@ -776,78 +955,6 @@ static int wc_HSE_WaitDflashIfNeeded(const wc_hseSrvDescriptor_t *pDescriptor)
 }
 #endif /* !WC_HSE_NO_DFLASH_WAIT */
 
-int wc_HSE_SendServiceRequest(uint8_t muInstance,
-                              int8_t  requestedCh,
-                              wc_hseSrvDescriptor_t *pDescriptor,
-                              uint32_t *pResponse)
-{
-    int retry;
-
-    if (pResponse == NULL) {
-        return -1;
-    }
-    *pResponse = WC_HSE_SRV_RSP_GENERAL_ERROR;
-    if (pDescriptor == NULL ||
-        wc_MU_GetChannelBase(muInstance, requestedCh) == 0U ||
-        s_hseInitialized == 0U) {
-        return -1;
-    }
-    /* Fail closed if this channel is quarantined after a prior timeout so a
-     * retry on a still-held channel cannot match a stale response or alias
-     * in-flight HSE DMA. */
-    WC_HSE_MEMORY_BARRIER();
-    if (s_abandoned[muInstance][requestedCh].active) {
-        return -1;
-    }
-
-    retry = 0;
-    while (1) {
-        /* Always maintain the cache. External callers passing cacheable
-         * descriptors must ensure WC_HSE_CACHE_LINE_BYTES alignment and
-         * line-isolated storage (see hse_port.h). */
-        WC_HSE_CACHE_CLEAN(pDescriptor, sizeof(wc_hseSrvDescriptor_t));
-        WC_HSE_MEMORY_BARRIER();
-
-        *pResponse = WC_HSE_SRV_RSP_GENERAL_ERROR;
-        if (WC_HSE_WAIT_DFLASH_IF_NEEDED(pDescriptor) != 0 ||
-            wc_MU_SendRequest(muInstance, requestedCh, pDescriptor) != 0) {
-            return -1;
-        }
-        *pResponse = wc_MU_ReceiveResponse(muInstance, requestedCh);
-
-        WC_HSE_MEMORY_BARRIER();
-        if (*pResponse == WC_HSE_SRV_RSP_TIMEOUT) {
-            /* Leave descriptor untouched while HSE may still own it. */
-            return -1;
-        }
-        WC_HSE_CACHE_INVALIDATE(pDescriptor, sizeof(wc_hseSrvDescriptor_t));
-
-        if ((retry + 1 >= WC_HSE_RNG_RETRY_MAX) ||
-            !wc_HSE_RNG_retry(muInstance, *pResponse, pDescriptor->srvId)) {
-            break;
-        }
-        retry++;
-        WOLFSSL_HSE_DEBUG_PRINTF(
-            "HSE srv 0x%08X RNG-busy on MU%u: retry %d/%d\n",
-            (unsigned)pDescriptor->srvId, (unsigned)muInstance,
-            retry, WC_HSE_RNG_RETRY_MAX);
-    }
-
-    WOLFSSL_HSE_SRVRSP_DEBUG_PRINTF(
-        "HSE srv 0x%08X on MU%u: response=0x%08X\n",
-        (unsigned)pDescriptor->srvId, (unsigned)muInstance,
-        (unsigned)*pResponse);
-
-    if (*pResponse == WC_HSE_SRV_RSP_OK) {
-        return 0;
-    }
-    return -1;
-}
-
-/* =============================================================================
- *  HSE Core Attributes & Initialization
- * ===========================================================================*/
-
 static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen)
 {
     volatile wc_hseSrvDescriptor_t *srvDesc;
@@ -905,36 +1012,6 @@ static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen)
     return response;
 }
 
-uint32_t wc_HSE_GetFwVersion(uint8_t* pMajor, uint8_t* pMinor, uint16_t* pPatch)
-{
-    wc_hseAttrFwVersion_t fwVersion;
-    uint32_t rsp;
-
-    if ((pMajor == NULL) || (pMinor == NULL) || (pPatch == NULL)) {
-        return (uint32_t)BAD_FUNC_ARG;
-    }
-
-    rsp = wc_HSE_GetAttr(HSE_FW_VERSION_ATTR_ID, &fwVersion,
-                         (uint32_t)sizeof(fwVersion));
-    if (rsp != WC_HSE_SRV_RSP_OK) {
-        return rsp;
-    }
-
-    *pMajor = fwVersion.majorVersion;
-    *pMinor = fwVersion.minorVersion;
-    *pPatch = fwVersion.patchVersion;
-    return WC_HSE_SRV_RSP_OK;
-}
-
-uint32_t wc_HSE_GetLifecycle(uint8_t* lifecycleState)
-{
-    if (lifecycleState == NULL) {
-        return (uint32_t)BAD_FUNC_ARG;
-    }
-    return wc_HSE_GetAttr(HSE_SECURE_LIFECYCLE_ATTR_ID, lifecycleState,
-                          (uint32_t)sizeof(wc_hseAttrSecureLifecycle_t));
-}
-
 static void wc_HSE_DisableAllMuInterrupts(void)
 {
     uint8_t mu;
@@ -947,58 +1024,6 @@ static void wc_HSE_DisableAllMuInterrupts(void)
                                    WC_MU_INT_MASK_ALL, WC_MU_INT_DISABLE);
         }
     }
-    return;
-}
-
-unsigned int wc_HSE_IsInitialized(void)
-{
-    return s_hseInitialized;
-}
-
-unsigned int wc_HSE_Init(void)
-{
-    unsigned int ok = 0U;
-
-    /* Lock-free fast path once initialized. */
-    if (s_hseInitialized) {
-        return 1U;
-    }
-    if (wolfSSL_CryptHwMutexLock() != 0) {
-        return 0U;
-    }
-    if (s_hseInitialized) {
-        ok = 1U;
-    }
-    else if (wc_HSE_WaitHseStatusBit(0, WC_HSE_STATUS_INIT_OK,
-                                     WC_HSE_INIT_TIMEOUT) == 0) {
-        WC_HSE_ZERO_SHARED_DESCRIPTORS();
-        if (WC_HSE_INIT_MU_MUTEXES() == 0) {
-            wc_HSE_DisableAllMuInterrupts();
-            WC_HSE_MU_RX_INIT();
-            WC_HSE_MEMORY_BARRIER();
-            s_hseInitialized = 1U;
-            ok = 1U;
-        }
-    }
-
-    wolfSSL_CryptHwMutexUnLock();
-    return ok;
-}
-
-void wc_HSE_DeInit(void)
-{
-    if (wolfSSL_CryptHwMutexLock() != 0) {
-        return;
-    }
-    if (s_hseInitialized) {
-        WC_HSE_DEINIT_RECLAIM_ABANDONED();
-        wc_HSE_DisableAllMuInterrupts();
-        WC_HSE_MU_RX_DEINIT();
-        WC_HSE_DEINIT_MU_MUTEXES();
-        WC_HSE_MEMORY_BARRIER();
-        s_hseInitialized = 0U;
-    }
-    wolfSSL_CryptHwMutexUnLock();
     return;
 }
 

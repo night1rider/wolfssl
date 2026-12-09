@@ -44,10 +44,9 @@
 #endif
 
 /* =============================================================================
- *  UART Printf Support
+ *  File-Scoped Macros & Static Storage
  * ===========================================================================*/
 #if defined(WOLFSSL_S32K3_PRINTF)
-
 #ifndef WC_PRINTF_UART_CHANNEL
     #ifdef PRINTF_UART_CHANNEL
         #define WC_PRINTF_UART_CHANNEL PRINTF_UART_CHANNEL
@@ -67,6 +66,16 @@
 static wolfSSL_Mutex s_wc_s32k3_print_mtx;
 static int s_wc_s32k3_print_mtx_inited = 0;
 #endif
+#endif /* WOLFSSL_S32K3_PRINTF */
+
+#if defined(WOLFSSL_S32K3_RTC)
+static uint32_t s_rtc_baseline = 0;
+#endif
+
+/* =============================================================================
+ *  UART Printf Support
+ * ===========================================================================*/
+#if defined(WOLFSSL_S32K3_PRINTF)
 
 void wc_s32k3_printf_init(void)
 {
@@ -156,17 +165,16 @@ uint32_t wc_s32k3_rtc_get_counter(void)
 
 double wc_s32k3_current_time(int reset)
 {
-    static uint32_t baseline = 0;
     uint32_t current;
     uint32_t elapsed_ticks;
 
     current = wc_s32k3_rtc_get_counter();
     if (reset) {
-        baseline = current;
+        s_rtc_baseline = current;
         return 0.0;
     }
 
-    elapsed_ticks = current - baseline;
+    elapsed_ticks = current - s_rtc_baseline;
     return (double)elapsed_ticks / (double)WC_S32K3_RTC_CLOCK_HZ;
 }
 
