@@ -51,8 +51,8 @@
         ((int)(((v) >> WC_HSE_RNG_MODE_SHIFT) & WC_HSE_RNG_MODE_MASK))
 #else
     /* Zero-copy disabled: always bounce so dead zero-copy branches drop out. */
-    #define WC_HSE_RNG_IS_BOUNCE(b)     1
-    #define WC_HSE_RNG_PACK(cls, mode)  ((uint32_t)(cls))
+    #define WC_HSE_RNG_IS_BOUNCE(b)     ((void)(b), 1)
+    #define WC_HSE_RNG_PACK(cls, mode)  ((void)(mode), (uint32_t)(cls))
     #define WC_HSE_RNG_UNPACK_MODE(v)   WC_HSE_RNG_MODE_BOUNCE
 #endif
 
@@ -73,11 +73,22 @@ static const int s_rngDevIds[] = {
     WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1,
 #endif
 };
+#define WC_HSE_RNG_DEV_COUNT \
+    ((int)(sizeof(s_rngDevIds) / sizeof(s_rngDevIds[0])))
 
 /* =============================================================================
  *  Helper Declarations
  * ===========================================================================*/
 
+static int      wc_HSE_DecodeRngDevId(int devId, uint8_t* rngClass,
+                                      uint8_t* mu);
+static int      wc_HSE_RngCbRun(int devId, int mode, byte* out, word32 sz,
+                                void* heap);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+static int      wc_HSE_RngSelectBounce(const uint8_t* pOutput,
+                                       uint32_t numBytes, int mode,
+                                       uint32_t* maxChunk);
+#endif
 static uint32_t wc_HSE_RngRunChunk(uint8_t muInstance, int8_t requestedCh,
                                    uint8_t *pOut, uint32_t chunk,
                                    uint8_t rngClass, void* heap, int useBounce);
@@ -103,7 +114,6 @@ uint32_t wc_HSE_RngAutoChannel(uint8_t *pOutput, uint32_t numBytes,
     int      acqRet;
     uint32_t ret;
 
-    (void)mode;
     acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
                                   &channel);
     if (acqRet != 0) {
@@ -184,93 +194,29 @@ int wc_s32k3_trng(byte* output, word32 sz, void* heap)
 
 int wc_S32K3_CryptoCb_RngPerTuple(int devId, wc_CryptoInfo* info, void* ctx)
 {
-    uint8_t rngClass;
-    uint8_t mu;
-    int     ret;
-    int     mode;
-    int8_t  channel;
-    byte*   out;
-    word32  sz;
-    void*   heap = NULL;
     (void)ctx;
 
     if (info == NULL) {
         return BAD_FUNC_ARG;
     }
 
-    /* Switch compiles to compact CSWTCH byte tables on contiguous devIds. */
-    switch (devId) {
-        case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0:
-            rngClass = WC_HSE_RNG_CLASS_DRG3;
-            mu = 0;
-            break;
-        case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1:
-            rngClass = WC_HSE_RNG_CLASS_DRG3;
-            mu = 1;
-            break;
-        case WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0:
-            rngClass = WC_HSE_RNG_CLASS_DRG4;
-            mu = 0;
-            break;
-        case WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1:
-            rngClass = WC_HSE_RNG_CLASS_DRG4;
-            mu = 1;
-            break;
-        case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0:
-            rngClass = WC_HSE_RNG_CLASS_PTG3;
-            mu = 0;
-            break;
-        case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1:
-            rngClass = WC_HSE_RNG_CLASS_PTG3;
-            mu = 1;
-            break;
-        default:
-            return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
-    }
-
     if (info->algo_type == WC_ALGO_TYPE_SEED) {
         /* DRBG seed buffer is ephemeral (freed immediately on error in
          * wc_InitRng_ex); bounce so HSE never DMAs into freed seed memory. */
-        out  = info->seed.seed;
-        sz   = info->seed.sz;
-        mode = WC_HSE_RNG_MODE_BOUNCE;
+        return wc_HSE_RngCbRun(devId, WC_HSE_RNG_MODE_BOUNCE,
+                               info->seed.seed, info->seed.sz, NULL);
     }
 #ifdef WOLFSSL_S32K3_RNG_DIRECT
-    else if (info->algo_type == WC_ALGO_TYPE_RNG) {
-        out  = info->rng.out;
-        sz   = info->rng.sz;
-        mode = WC_HSE_RNG_MODE_AUTO;
+    if (info->algo_type == WC_ALGO_TYPE_RNG) {
+        void* heap = NULL;
         if (info->rng.rng != NULL) {
             heap = info->rng.rng->heap;
         }
+        return wc_HSE_RngCbRun(devId, WC_HSE_RNG_MODE_AUTO,
+                               info->rng.out, info->rng.sz, heap);
     }
 #endif
-    else {
-        return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
-    }
-
-    if (sz == 0) {
-        return 0;
-    }
-
-    if (wc_HSE_IsInitialized() == 0U) {
-        return WC_HW_E;
-    }
-
-    WC_HSE_RNG_CB_PRINTF(
-        "\t==> CryptoCB: RNG - Generating %u bytes (devId=%d)\r\n",
-        (unsigned)sz, devId);
-    ret = wc_MU_AcquireChannel(mu, WC_HSE_CHANNEL_ANY, &channel);
-    if (ret != 0) {
-        return WC_HW_E;
-    }
-    (void)mode;
-    ret = wc_s32k3_trng_core(out, sz, WC_HSE_RNG_PACK(rngClass, mode),
-                             mu, channel, heap);
-    wc_MU_ReleaseChannel(mu, channel);
-    WC_HSE_RNG_CB_PRINTF(
-        "\t<== CryptoCB: RNG - Complete (ret=%d)\r\n", ret);
-    return ret;
+    return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
 }
 
 int wc_S32K3_RegisterRngDevices(void)
@@ -278,7 +224,7 @@ int wc_S32K3_RegisterRngDevices(void)
     int rc;
     int i;
 
-    for (i = 0; i < (int)(sizeof(s_rngDevIds) / sizeof(s_rngDevIds[0])); i++) {
+    for (i = 0; i < WC_HSE_RNG_DEV_COUNT; i++) {
         rc = wc_CryptoCb_RegisterDevice(s_rngDevIds[i],
                                         wc_S32K3_CryptoCb_RngPerTuple, NULL);
         if (rc != 0) {
@@ -296,7 +242,7 @@ void wc_S32K3_UnRegisterRngDevices(void)
 {
     int i;
 
-    for (i = 0; i < (int)(sizeof(s_rngDevIds) / sizeof(s_rngDevIds[0])); i++) {
+    for (i = 0; i < WC_HSE_RNG_DEV_COUNT; i++) {
         wc_CryptoCb_UnRegisterDevice(s_rngDevIds[i]);
     }
     return;
@@ -305,6 +251,91 @@ void wc_S32K3_UnRegisterRngDevices(void)
 /* =============================================================================
  *  Helper Functions
  * ===========================================================================*/
+
+/* Switch compiles to compact CSWTCH byte tables on contiguous devIds. */
+static int wc_HSE_DecodeRngDevId(int devId, uint8_t* rngClass, uint8_t* mu)
+{
+    switch (devId) {
+        case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0:
+            *rngClass = WC_HSE_RNG_CLASS_DRG3;
+            *mu = 0U;
+            return 0;
+        case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1:
+            *rngClass = WC_HSE_RNG_CLASS_DRG3;
+            *mu = 1U;
+            return 0;
+        case WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0:
+            *rngClass = WC_HSE_RNG_CLASS_DRG4;
+            *mu = 0U;
+            return 0;
+        case WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1:
+            *rngClass = WC_HSE_RNG_CLASS_DRG4;
+            *mu = 1U;
+            return 0;
+        case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0:
+            *rngClass = WC_HSE_RNG_CLASS_PTG3;
+            *mu = 0U;
+            return 0;
+        case WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1:
+            *rngClass = WC_HSE_RNG_CLASS_PTG3;
+            *mu = 1U;
+            return 0;
+        default:
+            return -1;
+    }
+}
+
+static int wc_HSE_RngCbRun(int devId, int mode, byte* out, word32 sz,
+                           void* heap)
+{
+    uint8_t rngClass;
+    uint8_t mu;
+    int8_t  channel;
+    int     ret;
+
+    if (wc_HSE_DecodeRngDevId(devId, &rngClass, &mu) != 0) {
+        return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+    }
+    if (sz == 0) {
+        return 0;
+    }
+    if (wc_HSE_IsInitialized() == 0U) {
+        return WC_HW_E;
+    }
+
+    WC_HSE_RNG_CB_PRINTF(
+        "\t==> CryptoCB: RNG - Generating %u bytes (devId=%d)\r\n",
+        (unsigned)sz, devId);
+    ret = wc_MU_AcquireChannel(mu, WC_HSE_CHANNEL_ANY, &channel);
+    if (ret != 0) {
+        return WC_HW_E;
+    }
+    ret = wc_s32k3_trng_core(out, sz, WC_HSE_RNG_PACK(rngClass, mode),
+                             mu, channel, heap);
+    wc_MU_ReleaseChannel(mu, channel);
+    WC_HSE_RNG_CB_PRINTF(
+        "\t<== CryptoCB: RNG - Complete (ret=%d)\r\n", ret);
+    return ret;
+}
+
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+/* Select RNG DMA path: 1=bounce, 0=zero-copy, -1=invalid native buffer. */
+static int wc_HSE_RngSelectBounce(const uint8_t* pOutput, uint32_t numBytes,
+                                  int mode, uint32_t* maxChunk)
+{
+    if (mode == WC_HSE_RNG_MODE_BOUNCE) {
+        return 1;
+    }
+    if (wc_HSE_CanDma(pOutput, numBytes)) {
+        *maxChunk = WC_HSE_RNG_MAX_SIZE;
+        return 0;
+    }
+    if (mode == WC_HSE_RNG_MODE_NATIVE) {
+        return -1;
+    }
+    return 1;
+}
+#endif
 
 /* Run one HSE RNG DMA transfer of chunk bytes (bounce or zero-copy). */
 static uint32_t wc_HSE_RngRunChunk(uint8_t muInstance, int8_t requestedCh,
@@ -317,7 +348,6 @@ static uint32_t wc_HSE_RngRunChunk(uint8_t muInstance, int8_t requestedCh,
     uint32_t response;
     int      sendRet;
 
-    (void)useBounce;
     /* Allocate descriptor BEFORE bounce buffer so WC_HSE_CACHE_CLEAN inside
      * wc_HSE_BounceAcquire() runs after all XMALLOC metadata writes. */
     srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_RANDOM_NUM,
@@ -398,18 +428,10 @@ static uint32_t wc_HSE_GetRandomInternal(uint8_t muInstance,
     }
 
 #ifdef WC_HSE_ZERO_COPY_ENABLED
-    {
-        int mode = WC_HSE_RNG_UNPACK_MODE(rngClassAndMode);
-
-        if (mode != WC_HSE_RNG_MODE_BOUNCE) {
-            if (wc_HSE_CanDma(pOutput, numBytes)) {
-                useBounce = 0;
-                maxChunk  = WC_HSE_RNG_MAX_SIZE;
-            }
-            else if (mode == WC_HSE_RNG_MODE_NATIVE) {
-                return WC_HSE_SRV_RSP_INVALID_PARAM;
-            }
-        }
+    useBounce = wc_HSE_RngSelectBounce(
+        pOutput, numBytes, WC_HSE_RNG_UNPACK_MODE(rngClassAndMode), &maxChunk);
+    if (useBounce < 0) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 #endif
 
