@@ -259,63 +259,44 @@ static void wc_HSE_TicketRetireHeadLocked(wc_HSE_TicketLock_t* tl)
     return;
 }
 
-/* Caller holds s_mu_mutex[muInstance]. Issue a FIFO ticket if queue depth is
- * below WC_HSE_MAX_TICKET_QUEUE (64, so every non-head offset fits in the
- * 64-bit cancelled_mask). Returns 0 on success, -1 if queue is full. */
-static int wc_HSE_TakeTicketLocked(wc_HSE_TicketLock_t* tl,
-                                   uint32_t* outTicket)
-{
-    if ((uint32_t)(tl->next_ticket - tl->now_serving) >=
-        WC_HSE_MAX_TICKET_QUEUE) {
-        return -1;
-    }
-    *outTicket = tl->next_ticket;
-    tl->next_ticket++;
-    return 0;
-}
-
 /* Spin-yield until my_ticket reaches head of queue, counting queue residence
- * toward the caller's single WC_HSE_MU_TIMEOUT budget (*waitCountIO). If the
- * budget expires while still queued, mark our bit in cancelled_mask so head
- * retirement skips us without stranding later waiters. */
+ * toward WC_HSE_MU_TIMEOUT (*waitCountOut). Returns 0 with s_mu_mutex held;
+ * on timeout/error unlocks and returns WC_HW_E or BAD_MUTEX_E. */
 static int wc_HSE_WaitForTicketTurn(uint8_t muInstance,
                                     wc_HSE_TicketLock_t* tl,
                                     uint32_t my_ticket,
-                                    uint32_t* waitCountIO)
+                                    uint32_t* waitCountOut)
 {
-    uint32_t waitCount = *waitCountIO;
+    uint32_t waitCount = 0;
 
     while (1) {
-        if (wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
-            if (tl->now_serving == my_ticket) {
-                wc_UnLockMutex(&s_mu_mutex[muInstance]);
-                *waitCountIO = waitCount;
-                return 0;
-            }
-            waitCount++;
-            if (waitCount >= WC_HSE_MU_TIMEOUT) {
+        int locked = (wc_LockMutex(&s_mu_mutex[muInstance]) == 0);
+        if (locked && tl->now_serving == my_ticket) {
+            *waitCountOut = waitCount;
+            return 0;
+        }
+        waitCount++;
+        if (waitCount >= WC_HSE_MU_TIMEOUT) {
+            if (locked) {
                 uint32_t delta = (uint32_t)(my_ticket - tl->now_serving);
                 tl->cancelled_mask |= (1ULL << delta);
                 wc_UnLockMutex(&s_mu_mutex[muInstance]);
                 return WC_HW_E;
             }
-            wc_UnLockMutex(&s_mu_mutex[muInstance]);
-        }
-        else {
-            waitCount++;
-            if (waitCount >= WC_HSE_MU_TIMEOUT) {
-                /* Broken mutex: wait until our ticket reaches head of queue
-                 * (polling volatile now_serving with barriers) and retire it
-                 * so later waiters are never stranded. */
+            /* Broken mutex: wait until our ticket reaches head of queue
+             * (polling volatile now_serving with barriers) and retire it
+             * so later waiters are never stranded. */
+            WC_HSE_MEMORY_BARRIER();
+            while (tl->now_serving != my_ticket) {
+                WC_HSE_YIELD();
                 WC_HSE_MEMORY_BARRIER();
-                while (tl->now_serving != my_ticket) {
-                    WC_HSE_YIELD();
-                    WC_HSE_MEMORY_BARRIER();
-                }
-                wc_HSE_TicketRetireHeadLocked(tl);
-                WC_HSE_MEMORY_BARRIER();
-                return BAD_MUTEX_E;
             }
+            wc_HSE_TicketRetireHeadLocked(tl);
+            WC_HSE_MEMORY_BARRIER();
+            return BAD_MUTEX_E;
+        }
+        if (locked) {
+            wc_UnLockMutex(&s_mu_mutex[muInstance]);
         }
         WC_HSE_YIELD();
     }
@@ -356,64 +337,71 @@ static int8_t wc_HSE_TryClaimSlotLocked(
 }
 
 /* Shared 3-phase FIFO ticket-lock acquire for both MU channels and streams. */
-static int wc_HSE_AcquirePooledSlot(uint8_t muInstance,
-                                    wc_HSE_TicketLock_t* tl,
-                                    int isChannel,
+static int wc_HSE_AcquirePooledSlot(uint8_t muInstance, int isChannel,
                                     int8_t scanStart, int8_t scanEnd,
                                     int8_t* outSlot)
 {
+    wc_HSE_TicketLock_t*   tl;
     wc_HSE_AbandonedSlot_t reclaimed;
     uint32_t my_ticket;
+    uint32_t depth;
     uint32_t waitCount = 0;
     int8_t   slot;
-    int      haveLock = 0;
+    int      haveLock = 1;
     int      ret;
+
+    if (isChannel) {
+        tl = &s_channel_locks[muInstance];
+    }
+    else {
+        tl = &s_stream_locks[muInstance];
+    }
 
     /* (1) Take a FIFO ticket; if already at head, keep mutex held into (3). */
     if (wc_LockMutex(&s_mu_mutex[muInstance]) != 0) {
         return BAD_MUTEX_E;
     }
-    if (wc_HSE_TakeTicketLocked(tl, &my_ticket) != 0) {
+    my_ticket = tl->next_ticket;
+    depth     = (uint32_t)(my_ticket - tl->now_serving);
+    if (depth >= WC_HSE_MAX_TICKET_QUEUE) {
         wc_UnLockMutex(&s_mu_mutex[muInstance]);
         return WC_HW_E;
     }
-    if (tl->now_serving == my_ticket) {
-        haveLock = 1;
-    }
-    else {
+    tl->next_ticket = my_ticket + 1U;
+    if (depth != 0U) {
         wc_UnLockMutex(&s_mu_mutex[muInstance]);
-        /* (2) Spin-yield until it is our turn, sharing WC_HSE_MU_TIMEOUT. */
+        /* (2) Spin-yield until it is our turn; returns with mutex held. */
         ret = wc_HSE_WaitForTicketTurn(muInstance, tl, my_ticket, &waitCount);
         if (ret != 0) {
             return ret;
         }
     }
 
-    /* (3) Head of queue: claim a free slot and retire our ticket.
-     * Remaining budget is (WC_HSE_MU_TIMEOUT - waitCount). */
+    /* (3) Head of queue (mutex held on entry): claim a free slot and retire
+     * our ticket. Remaining budget is (WC_HSE_MU_TIMEOUT - waitCount). */
     while (1) {
         if (haveLock || wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
             haveLock = 0;
             slot = wc_HSE_TryClaimSlotLocked(muInstance, isChannel, scanStart,
                                              scanEnd, tl, &reclaimed);
             wc_UnLockMutex(&s_mu_mutex[muInstance]);
-            wc_HSE_FreeReclaimed(&reclaimed);
             if (slot >= 0) {
+                wc_HSE_FreeReclaimed(&reclaimed);
                 *outSlot = slot;
                 return 0;
             }
         }
         waitCount++;
         if (waitCount >= WC_HSE_MU_TIMEOUT) {
-            if (wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
-                wc_HSE_TicketRetireHeadLocked(tl);
+            int locked = (wc_LockMutex(&s_mu_mutex[muInstance]) == 0);
+            if (!locked) {
+                WC_HSE_MEMORY_BARRIER();
+            }
+            wc_HSE_TicketRetireHeadLocked(tl);
+            if (locked) {
                 wc_UnLockMutex(&s_mu_mutex[muInstance]);
                 return WC_HW_E;
             }
-            /* Head-of-queue owner retires its own ticket with a barrier so
-             * later waiters are not stranded by a broken mutex. */
-            WC_HSE_MEMORY_BARRIER();
-            wc_HSE_TicketRetireHeadLocked(tl);
             WC_HSE_MEMORY_BARRIER();
             return BAD_MUTEX_E;
         }
@@ -434,8 +422,8 @@ int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
         return ret;
     }
 
-    return wc_HSE_AcquirePooledSlot(muInstance, &s_channel_locks[muInstance],
-                                    1, scanStart, scanEnd, outChannel);
+    return wc_HSE_AcquirePooledSlot(muInstance, 1, scanStart, scanEnd,
+                                    outChannel);
 }
 
 static void wc_HSE_ReleaseSlot(uint8_t muInstance, int isChannel, int8_t slot)
@@ -483,8 +471,8 @@ int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
         return WC_HW_E;
     }
 
-    return wc_HSE_AcquirePooledSlot(muInstance, &s_stream_locks[muInstance],
-                                    0, 0, (int8_t)WC_HSE_STREAMS_PER_MU,
+    return wc_HSE_AcquirePooledSlot(muInstance, 0, 0,
+                                    (int8_t)WC_HSE_STREAMS_PER_MU,
                                     outStreamId);
 }
 
