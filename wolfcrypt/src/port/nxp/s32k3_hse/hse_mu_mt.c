@@ -109,6 +109,7 @@ static void     wc_HSE_ResetTicketLock(wc_HSE_TicketLock_t *lock,
                                        uint32_t value);
 static void     wc_HSE_ProbeChannelSaturation(uint8_t muInstance);
 #endif
+static int    wc_HSE_LockOrBarrier(uint8_t muInstance);
 static void   wc_HSE_ReclaimChannel(uint8_t mu, int8_t ch);
 static void   wc_HSE_TicketRetireHeadLocked(wc_HSE_TicketLock_t* tl);
 static int    wc_HSE_WaitForTicketTurn(uint8_t muInstance,
@@ -331,6 +332,15 @@ static void wc_HSE_ProbeChannelSaturation(uint8_t muInstance)
 }
 #endif /* WOLFSSL_S32K3_DEBUG_TICKETS */
 
+static int wc_HSE_LockOrBarrier(uint8_t muInstance)
+{
+    if (wc_HSE_LockMuIfInit(muInstance)) {
+        return 1;
+    }
+    WC_HSE_MEMORY_BARRIER();
+    return 0;
+}
+
 static void wc_HSE_ReclaimChannel(uint8_t mu, int8_t ch)
 {
     wc_HSE_AbandonedSlot_t reclaimed;
@@ -482,6 +492,7 @@ static int wc_HSE_AcquirePooledSlot(uint8_t muInstance, int isChannel,
     uint32_t waitCount;
     int8_t   slot;
     int      haveLock = 1;
+    int      locked;
     int      ret;
 
     if (isChannel) {
@@ -498,37 +509,37 @@ static int wc_HSE_AcquirePooledSlot(uint8_t muInstance, int isChannel,
 
     /* Head of queue (mutex held on entry): claim a free slot and retire our
      * ticket within the remaining timeout budget. */
-    for (; waitCount < WC_HSE_MU_TIMEOUT; waitCount++) {
+    do {
+        slot = -1;
         if (haveLock || WC_HSE_MU_TRY_LOCK(muInstance)) {
             haveLock = 0;
             slot = wc_HSE_TryClaimSlotLocked(muInstance, isChannel, scanStart,
                                              scanEnd, tl, &reclaimed);
             WC_HSE_MU_UNLOCK(muInstance);
-            if (slot >= 0) {
-                wc_HSE_FreeReclaimed(&reclaimed);
-                *outSlot = slot;
-                return 0;
-            }
         }
+        if (slot >= 0) {
+            wc_HSE_FreeReclaimed(&reclaimed);
+            *outSlot = slot;
+            return 0;
+        }
+        waitCount++;
         WC_HSE_YIELD();
-    }
+    } while (waitCount < WC_HSE_MU_TIMEOUT);
 
-    /* Timed out at head: retire our ticket under lock so waiters advance. */
-    if (WC_HSE_MU_TRY_LOCK(muInstance)) {
-        wc_HSE_TicketRetireHeadLocked(tl);
-        WC_HSE_MU_UNLOCK(muInstance);
+    /* Timed out at head: retire our ticket under lock or barriers. */
+    locked = wc_HSE_LockOrBarrier(muInstance);
+    wc_HSE_TicketRetireHeadLocked(tl);
+    wc_HSE_UnlockMu(muInstance, locked);
+    if (locked) {
         return WC_HW_E;
     }
-    /* Broken mutex fallback: still retire our head ticket with barriers. */
-    WC_HSE_MEMORY_BARRIER();
-    wc_HSE_TicketRetireHeadLocked(tl);
-    WC_HSE_MEMORY_BARRIER();
     return BAD_MUTEX_E;
 }
 
 static void wc_HSE_ReleaseSlot(uint8_t muInstance, int isChannel, int8_t slot)
 {
     volatile uint8_t* claim;
+    int               locked;
 
     if (muInstance >= WC_HSE_NUM_MU_INSTANCES || slot < 0) {
         return;
@@ -545,14 +556,9 @@ static void wc_HSE_ReleaseSlot(uint8_t muInstance, int isChannel, int8_t slot)
         }
         claim = &s_stream_claims[muInstance].claims[slot];
     }
-    if (!s_mu_mutex_init || WC_HSE_MU_LOCK_FAILED(muInstance)) {
-        WC_HSE_MEMORY_BARRIER();
-        *claim = WC_HSE_SLOT_INACTIVE;
-        WC_HSE_MEMORY_BARRIER();
-        return;
-    }
+    locked = wc_HSE_LockOrBarrier(muInstance);
     *claim = WC_HSE_SLOT_INACTIVE;
-    WC_HSE_MU_UNLOCK(muInstance);
+    wc_HSE_UnlockMu(muInstance, locked);
     return;
 }
 
