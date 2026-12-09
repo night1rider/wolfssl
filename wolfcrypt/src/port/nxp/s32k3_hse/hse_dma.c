@@ -232,7 +232,12 @@ uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
  * ===========================================================================*/
 
 #ifdef WC_HSE_ENABLE_SHARED_MEM
-#define WC_HSE_DATA_CHANNELS    (WC_HSE_MU_NUM_CHANNELS - 1)
+#ifdef WC_HSE_ADMIN_CHANNEL
+#define WC_HSE_DESC_CH_BASE     0
+#else
+#define WC_HSE_DESC_CH_BASE     1
+#endif
+#define WC_HSE_DESC_SLOTS       (WC_HSE_MU_NUM_CHANNELS - WC_HSE_DESC_CH_BASE)
 
 typedef union {
     wc_hseSrvDescriptor_t desc;
@@ -240,38 +245,12 @@ typedef union {
 } wc_hseDescSlot_t;
 
 static wc_hseDescSlot_t
-    wc_hse_desc[WC_HSE_NUM_MU_INSTANCES][WC_HSE_DATA_CHANNELS]
+    wc_hse_desc[WC_HSE_NUM_MU_INSTANCES][WC_HSE_DESC_SLOTS]
     WC_HSE_NC_ATTR;
-
-#ifdef WC_HSE_ADMIN_CHANNEL
-static wc_hseDescSlot_t
-    wc_hse_admin_desc[WC_HSE_NUM_MU_INSTANCES][1]
-    WC_HSE_NC_ATTR;
-#endif
-
-static volatile wc_hseSrvDescriptor_t* wc_HSE_GetDescriptor(uint8_t muInstance,
-                                                            int8_t channel)
-{
-    if (muInstance >= WC_HSE_NUM_MU_INSTANCES ||
-        channel < 0 || channel >= WC_HSE_MU_NUM_CHANNELS) {
-        return NULL;
-    }
-    if (channel == 0) {
-#ifdef WC_HSE_ADMIN_CHANNEL
-        return &wc_hse_admin_desc[muInstance][0].desc;
-#else
-        return NULL;
-#endif
-    }
-    return &wc_hse_desc[muInstance][channel - 1].desc;
-}
 
 void wc_HSE_ZeroSharedDescriptors(void)
 {
     wc_ForceZero((void*)wc_hse_desc, sizeof(wc_hse_desc));
-#ifdef WC_HSE_ADMIN_CHANNEL
-    wc_ForceZero((void*)wc_hse_admin_desc, sizeof(wc_hse_admin_desc));
-#endif
     return;
 }
 
@@ -282,13 +261,14 @@ volatile wc_hseSrvDescriptor_t*
     volatile wc_hseSrvDescriptor_t *srvDesc;
 
     (void)heap;
-    srvDesc = wc_HSE_GetDescriptor(muInstance, channel);
-    if (srvDesc == NULL) {
+    if (muInstance >= WC_HSE_NUM_MU_INSTANCES ||
+        channel < WC_HSE_DESC_CH_BASE || channel >= WC_HSE_MU_NUM_CHANNELS) {
         WOLFSSL_HSE_DEBUG_PRINTF("HSE: no shared-memory descriptor for MU %u"
                                  " channel %d\n", (unsigned)muInstance,
                                  (int)channel);
         return NULL;
     }
+    srvDesc = &wc_hse_desc[muInstance][channel - WC_HSE_DESC_CH_BASE].desc;
     XMEMSET((void*)srvDesc, 0, sizeof(wc_hseSrvDescriptor_t));
     srvDesc->srvId = serviceId;
     return srvDesc;
@@ -326,9 +306,6 @@ volatile wc_hseSrvDescriptor_t*
 
 void wc_HSE_Cleanup_ex(volatile wc_hseSrvDescriptor_t *srvDesc, void* heap)
 {
-    if (srvDesc == NULL) {
-        return;
-    }
     wc_HSE_DmaFree((void*)srvDesc, (uint32_t)sizeof(wc_hseSrvDescriptor_t),
                    heap);
     return;
