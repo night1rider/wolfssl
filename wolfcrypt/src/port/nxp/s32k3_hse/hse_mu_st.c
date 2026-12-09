@@ -22,11 +22,11 @@
 /* Single-threaded MU channel/stream pool and quarantine helpers. */
 
 #include <wolfssl/wolfcrypt/libwolfssl_sources.h>
+#include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_port.h>
 
 #if defined(WOLFSSL_S32) && defined(WOLFSSL_S32K3) && \
     defined(WC_HSE_SINGLE_THREADED)
 
-#include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_port.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_port.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 

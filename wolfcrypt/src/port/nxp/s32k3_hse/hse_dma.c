@@ -212,6 +212,11 @@ uint32_t wc_HSE_BufferSetup_ex(uint32_t numSegments,
     uint32_t i;
     uint8_t* p;
 
+    if (segmentSizes == NULL || segmentSources == NULL || hseBuf == NULL ||
+        segmentPtrs == NULL) {
+        return WC_HSE_SRV_RSP_INVALID_PARAM;
+    }
+
     /* Sum segment lengths while guarding against 32-bit wraparound. */
     for (i = 0; i < numSegments; i++) {
         if (WC_HSE_ADD_OVERFLOW_U32(totalSize, segmentSizes[i])) {

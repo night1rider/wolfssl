@@ -940,10 +940,11 @@ if (ret == 0) {
   `wolfcrypt_test()`, benchmarks, and `wc_rng_new()` require the device to be
   registered first (explicitly as above, or by defining
   `WOLFSSL_S32K3_AUTO_REGISTER` so `wolfCrypt_Init()` registers it and
-  `wolfCrypt_Cleanup()` unregisters it). Note: when using
-  `WOLFSSL_S32K3_AUTO_REGISTER`, `wolfCrypt_Init()` latches `BAD_STATE_E` if
-  HSE is not yet ready, so set `HSE_INIT_TIMEOUT > 0` if `wolfCrypt_Init()` may
-  run before HSE firmware raises `HSE_STATUS_INIT_OK`. Calling
+  `wolfCrypt_Cleanup()` unregisters it). Note: `wolfCrypt_Init()` always calls
+  `wc_HSE_Init()` (with or without `WOLFSSL_S32K3_AUTO_REGISTER`) and latches
+  `BAD_STATE_E` if HSE is not yet ready, so set `HSE_INIT_TIMEOUT > 0` if
+  `wolfCrypt_Init()` may run before HSE firmware raises `HSE_STATUS_INIT_OK`.
+  Calling
   `wc_S32K3_CryptoCb_RegisterDevice(WOLFSSL_S32_DEVID)` when the umbrella devId
   is already registered (for example after `WOLFSSL_S32K3_AUTO_REGISTER`)
   returns `ALREADY_E` and leaves the existing registration and child devIds
@@ -1066,6 +1067,10 @@ must not collide with any `WOLFSSL_S32K3_DEVID_RNG_*` value.
   tasks start for mutex serialization
 - `WC_PRINTF_UART_CHANNEL` / `PRINTF_UART_CHANNEL` (default: `3`): UART
   channel/instance used by `wc_s32k3_printf()`
+- `WC_S32K3_PRINTF_BUF_SIZE` (default: `256`): Stack buffer size in bytes for
+  `wc_s32k3_printf()` (max `WC_S32K3_PRINTF_BUF_SIZE - 1` formatted chars)
+- `WC_S32K3_UART_TIMEOUT` (default: `0xFFFFFFFFUL`): Synchronous UART transmit
+  timeout passed by `wc_s32k3_printf()`
 - `WOLFSSL_S32K3_RTC` (default: off): Enable `wc_s32k3_current_time()`
   (seconds) and `current_time()` (`WOLFSSL_USER_CURRTIME`, scaled to
   microseconds when `BENCH_MICROSECOND` is defined); does not wire `XTIME`
@@ -1142,14 +1147,20 @@ channel-saturation test counters under `WC_HSE_PUBLIC`.
   flush D-cache back to SRAM, and free the parked buffers once HSE completes
   (`wc_S32K3_CryptoCb_UnRegisterDevice()` also runs a best-effort reclaim
   sweep). Any non-NULL `heap` hint passed to RNG/HAL functions must remain valid
-  until quarantined channels are reclaimed. All RNG HAL and CryptoCB RNG/SEED
-  APIs DMA exclusively into port-owned quarantined bounce buffers (heap or,
-  under `WC_HSE_NO_ALLOC`, static per-channel `WC_HSE_NC_ATTR`) so timeouts
-  never leave late HSE DMA writing into caller-owned memory.
-- **Transport lifecycle:** `wc_HSE_Init()` MU interrupt configuration, per-MU
-  mutexes, and the optional `wc_s32k3_printf_init()` mutex are one-time
-  process-lifetime resources preserved across `wolfCrypt_Cleanup()` and
-  subsequent `wolfCrypt_Init()` calls.
+  until quarantined channels are reclaimed. CryptoCB `WC_ALGO_TYPE_SEED` and all
+  non-zero-copy RNG paths DMA exclusively into port-owned quarantined bounce
+  buffers (heap or, under `WC_HSE_NO_ALLOC`, static per-channel
+  `WC_HSE_NC_ATTR`) so timeouts never leave late HSE DMA writing into
+  caller-owned memory. When zero-copy is enabled (both `WC_HSE_DMA_RAM_BASE`
+  and `WC_HSE_DMA_RAM_END` defined), DMA-eligible output buffers passed to
+  `*_native` or auto-mode RNG APIs are written directly by HSE and must remain
+  valid until the timed-out request drains.
+- **Transport lifecycle:** `wolfCrypt_Init()` initializes the MU transport
+  (`wc_HSE_Init()`), and `wolfCrypt_Cleanup()` tears it down (`wc_HSE_DeInit()`,
+  masking MU interrupts, running a best-effort reclaim sweep, and freeing
+  per-MU mutexes in multi-threaded builds); a subsequent `wolfCrypt_Init()`
+  reinitializes it. The optional `wc_s32k3_printf_init()` UART mutex is a
+  separate one-time process-lifetime resource preserved across cleanup.
 - **Multi-threading:** When `SINGLE_THREADED` is not defined, each MU manages
   its data channels (1..3) and streams (0..1) independently via FIFO ticket
   locks and per-MU mutexes, enabling up to 6 concurrent MU operations across

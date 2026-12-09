@@ -109605,6 +109605,7 @@ static wc_test_ret_t cryptoCbBusyUnregisterTest(void)
      * active (even under WC_NO_DEFAULT_DEVID), since cleanup unregisters all
      * devices. CRYPTOCB_BUSY_TEST_DEVID was already unregistered above. */
     if (wc_CryptoCb_GetDevIdAtIndex(0) != INVALID_DEVID) {
+        printf("SKIPPING cryptoCbBusyUnregisterTest cleanup (device active)\n");
         return 0;
     }
 

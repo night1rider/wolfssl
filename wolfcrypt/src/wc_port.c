@@ -1046,10 +1046,12 @@ int wolfCrypt_Init(void)
             WOLFCRYPT_INIT_RAISE_BAD_STATE();
         }
         #ifdef WOLFSSL_S32K3_AUTO_REGISTER
+        else {
             ret = wc_S32K3_CryptoCb_RegisterDevice(WOLFSSL_S32_DEVID);
             if (ret != 0) {
                 WOLFCRYPT_INIT_RAISE_BAD_STATE();
             }
+        }
         #endif
     #endif
 

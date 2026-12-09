@@ -109,13 +109,11 @@ uint32_t wc_HSE_RngAutoChannel(uint8_t *pOutput, uint32_t numBytes,
                                uint8_t rngClass, int mode)
 {
     int8_t   channel;
-    int      acqRet;
     uint32_t ret;
 
-    acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
-                                  &channel);
-    if (acqRet != 0) {
-        return (uint32_t)acqRet;
+    if (wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
+                             &channel) != 0) {
+        return WC_HSE_SRV_RSP_GENERAL_ERROR;
     }
     ret = wc_HSE_GetRandomInternal(WC_HSE_MU_DEFAULT, channel, pOutput,
                                    numBytes, WC_HSE_RNG_PACK(rngClass, mode),
@@ -431,7 +429,14 @@ static uint32_t wc_HSE_GetRandomInternal(uint8_t muInstance,
         rsp = wc_HSE_RngRunChunk(muInstance, requestedCh, pOutput + offset,
                                  chunk, rngClass, heap, useBounce);
         if (rsp != WC_HSE_SRV_RSP_OK) {
-            wc_ForceZero(pOutput, offset);
+            if (!WC_HSE_IS_BOUNCE(useBounce) &&
+                rsp != WC_HSE_SRV_RSP_TIMEOUT) {
+                wc_ForceZero(pOutput, offset + chunk);
+                WC_HSE_CACHE_CLEAN(pOutput, offset + chunk);
+            }
+            else {
+                wc_ForceZero(pOutput, offset);
+            }
             return rsp;
         }
         offset += chunk;

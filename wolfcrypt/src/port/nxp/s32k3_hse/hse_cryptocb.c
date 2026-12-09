@@ -85,10 +85,6 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
     }
 #endif /* WOLF_CRYPTO_CB_CMD */
 
-    if (wc_HSE_IsInitialized() == 0U) {
-        return WC_HW_E;
-    }
-
     switch (infoArg->algo_type) {
 #ifdef WC_S32_CRYPTOCB_RNG
         case WC_ALGO_TYPE_RNG:

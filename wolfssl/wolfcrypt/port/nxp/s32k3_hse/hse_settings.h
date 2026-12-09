@@ -122,10 +122,7 @@
  * WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS is internal, not for users. */
 
 /* Start assuming all algorithms enabled */
-#ifdef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
-    #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
-    #define WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
-#else
+#ifndef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
     #define WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
 #endif
 
@@ -148,6 +145,7 @@
     #if !defined(WOLFSSL_S32K3_TRNG) && !defined(WC_NO_RNG)
         #define WOLFSSL_S32K3_TRNG
     #endif
+    #undef WOLFSSL_S32K3_ENABLE_ALL_ALGORITHMS
 #endif
 /* =============================================================================
  * Algorithm Selection Logic - END

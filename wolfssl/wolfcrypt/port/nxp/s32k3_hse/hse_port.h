@@ -634,7 +634,9 @@ WC_HSE_API int wc_hse_context_set_stream_wait(wc_HSE_Context_t* hseCtx,
 
 /* Acquire an MU channel (WC_HSE_CHANNEL_ANY or specific); auto-reclaims
  * completed quarantined slots. Blocks via FIFO ticket queue in MT (bounded by
- * WC_HSE_MU_TIMEOUT); returns 0, BAD_FUNC_ARG, BAD_MUTEX_E, or WC_HW_E. */
+ * WC_HSE_MU_TIMEOUT); in WC_HSE_SINGLE_THREADED holds wolfSSL_CryptHwMutex
+ * until wc_MU_ReleaseChannel(). Returns 0, BAD_FUNC_ARG, BAD_MUTEX_E,
+ * or WC_HW_E. */
 WC_HSE_API int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
                                  int8_t* outChannel);
 /* Release a channel previously acquired via wc_MU_AcquireChannel(). */
@@ -647,14 +649,10 @@ WC_HSE_API int wc_HSE_SendServiceRequest(uint8_t muInstance,
                                       int8_t requestedCh,
                                       wc_hseSrvDescriptor_t *pDescriptor,
                                       uint32_t *pResponse);
-/* Quarantine a timed-out channel before wc_MU_ReleaseChannel(); port takes
- * ownership of port-allocated srvDesc/dmaBuf (external callers pass NULL/0U).
- * No-op if already quarantined; heap hint must stay valid until reclaimed. */
-WC_HSE_API void wc_HSE_AbandonChannel_ex(uint8_t muInstance, int8_t channel,
-                                      volatile wc_hseSrvDescriptor_t *srvDesc,
-                                      uint8_t *dmaBuf,
-                                      uint32_t dmaBufOrigSize,
-                                      void* heap);
+/* Quarantine a timed-out channel before wc_MU_ReleaseChannel() so no new
+ * request reuses it until the late HSE response drains (no-op if already
+ * quarantined). */
+WC_HSE_API void wc_HSE_AbandonChannel(uint8_t muInstance, int8_t channel);
 
 /* Acquire/release an HSE streaming slot (0..WC_HSE_STREAMS_PER_MU-1).
  * Bounded FIFO queue in MT (returns 0, BAD_FUNC_ARG, BAD_MUTEX_E, WC_HW_E);
@@ -673,8 +671,8 @@ WC_HSE_API uint8_t wc_MU_ReadChannelBit(uint8_t muInstance, int8_t channel,
 WC_HSE_API uint8_t wc_MU_IsChannelClean(uint8_t muInstance, int8_t channel);
 
 /* Enable (enable != 0) or disable (enable == 0) MU interrupt bits (no-op on
- * invalid args; clipped to WC_MU_CHANNEL_MASK for TCR/RCR, full 32-bit mask
- * for GIER). */
+ * invalid args; TCR/RCR clipped to WC_MU_CHANNEL_MASK on enable and applied
+ * full-width on disable; full 32-bit mask for GIER). */
 #define WC_MU_INT_DISABLE  0
 #define WC_MU_INT_ENABLE   1
 WC_HSE_API void wc_MU_SetInterruptMask(uint8_t muInstance,
@@ -808,7 +806,9 @@ WC_HSE_API unsigned int wc_HSE_IsInitialized(void);
 
 /* Low-level HSE RNG HAL (max 512 B/call; _Fast=DRG3, _Secure=DRG4, _MostSecure
  * =PTG3; _alloc=heap bounce, _native=true zero-copy into DMA-checked buffer).
- * *_ex takes an owned channel; non-_ex auto-inits on WC_HSE_MU_DEFAULT. */
+ * Returns WC_HSE_SRV_RSP_OK on success or a non-OK WC_HSE_SRV_RSP_* code.
+ * *_ex takes an owned channel; non-_ex acquires on WC_HSE_MU_DEFAULT after
+ * wc_HSE_Init() / wolfCrypt_Init(). */
 #if defined(WOLFSSL_S32K3_TRNG) && \
     (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))
 WC_HSE_API uint32_t wc_HSE_GetRandomNumbers_ex(uint8_t muInstance,

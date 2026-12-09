@@ -23,11 +23,11 @@
  * helpers. */
 
 #include <wolfssl/wolfcrypt/libwolfssl_sources.h>
+#include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_port.h>
 
 #if defined(WOLFSSL_S32) && defined(WOLFSSL_S32K3) && \
     !defined(WC_HSE_SINGLE_THREADED)
 
-#include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/hse_port.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_port.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 
@@ -414,16 +414,18 @@ static int wc_HSE_WaitForTicketTurn(uint8_t muInstance,
         return WC_HW_E;
     }
 
-    /* Broken mutex: wait until our ticket reaches head of queue (polling
-     * volatile now_serving with barriers) and retire it so later waiters are
-     * never stranded. */
+    /* Broken mutex: wait (bounded) for our ticket to reach head so we can
+     * retire it without stranding later waiters, without hanging forever. */
     WC_HSE_MEMORY_BARRIER();
-    while (!WC_HSE_TICKET_IS_TURN(tl, my_ticket)) {
+    for (waitCount = 0; waitCount < WC_HSE_MU_TIMEOUT; waitCount++) {
+        if (WC_HSE_TICKET_IS_TURN(tl, my_ticket)) {
+            wc_HSE_TicketRetireHeadLocked(tl);
+            WC_HSE_MEMORY_BARRIER();
+            return BAD_MUTEX_E;
+        }
         WC_HSE_YIELD();
         WC_HSE_MEMORY_BARRIER();
     }
-    wc_HSE_TicketRetireHeadLocked(tl);
-    WC_HSE_MEMORY_BARRIER();
     return BAD_MUTEX_E;
 }
 

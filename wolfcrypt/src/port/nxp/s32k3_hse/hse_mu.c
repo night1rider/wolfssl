@@ -294,6 +294,12 @@ void wc_HSE_FreeReclaimed(wc_HSE_AbandonedSlot_t* slot)
     return;
 }
 
+void wc_HSE_AbandonChannel(uint8_t muInstance, int8_t channel)
+{
+    wc_HSE_AbandonChannel_ex(muInstance, channel, NULL, NULL, 0U, NULL);
+    return;
+}
+
 void wc_HSE_AbandonChannel_ex(uint8_t muInstance, int8_t channel,
                               volatile wc_hseSrvDescriptor_t *srvDesc,
                               uint8_t *dmaBuf, uint32_t dmaBufOrigSize,
@@ -391,7 +397,7 @@ void wc_MU_SetInterruptMask(uint8_t muInstance,
     if (muBase == 0U) {
         return;
     }
-    if (type != WC_MU_INT_SYS_EVENT) {
+    if (enable && type != WC_MU_INT_SYS_EVENT) {
         mask = WC_MU_CLIP_CHANNEL_MASK(mask);
     }
 
@@ -589,8 +595,8 @@ void wc_HSE_DeInit(void)
         return;
     }
     if (s_hseInitialized) {
-        WC_HSE_DEINIT_RECLAIM_ABANDONED();
         wc_HSE_DisableAllMuInterrupts();
+        WC_HSE_DEINIT_RECLAIM_ABANDONED();
         WC_HSE_MU_RX_DEINIT();
         WC_HSE_DEINIT_MU_MUTEXES();
         WC_HSE_MEMORY_BARRIER();

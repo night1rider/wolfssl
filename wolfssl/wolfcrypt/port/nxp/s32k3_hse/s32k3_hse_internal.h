@@ -38,11 +38,10 @@
 extern "C" {
 #endif
 
-/* Require 32B cache-line isolation in MT builds with D-cache active
- * (single-threaded builds clean before DMA so no concurrent thread can dirty
- * neighboring bytes on the same 32B cache line before DCIMVAC). */
-#if !defined(WC_HSE_DISABLE_CACHE_MANAGEMENT) && \
-    !defined(WC_HSE_SINGLE_THREADED)
+/* Require 32B cache-line isolation whenever D-cache management is active so
+ * post-DMA DCIMVAC never discards concurrent ISR or RTOS task writes to
+ * neighboring data sharing the same cache line. */
+#ifndef WC_HSE_DISABLE_CACHE_MANAGEMENT
     #define WC_HSE_STRICT_CACHE_ALIGN
 #endif
 
@@ -156,6 +155,12 @@ WC_HSE_LOCAL uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
 WC_HSE_LOCAL volatile wc_hseSrvDescriptor_t*
     wc_HSE_PrepareDescriptor_ex(uint32_t serviceId, uint8_t muInstance,
                                 int8_t channel, void* heap);
+
+/* Park port-allocated srvDesc/dmaBuf on a timed-out channel until late HSE
+ * response drains (no-op if already quarantined). */
+WC_HSE_LOCAL void wc_HSE_AbandonChannel_ex(
+    uint8_t muInstance, int8_t channel, volatile wc_hseSrvDescriptor_t *srvDesc,
+    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap);
 
 /* Abandon (muInstance, channel) on WC_HSE_SRV_RSP_TIMEOUT; otherwise wipe and
  * free srvDesc and dmaBuf (safe when dmaBuf is NULL). */
