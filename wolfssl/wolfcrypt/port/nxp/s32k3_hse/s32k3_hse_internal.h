@@ -157,7 +157,7 @@ WC_HSE_LOCAL volatile wc_hseSrvDescriptor_t*
 /* Internal quarantine/pool glue between hse_mu.c and hse_mu_{st,mt}.c. */
 WC_HSE_LOCAL int wc_HSE_ValidateChannelAcquire(
     uint8_t muInstance, int8_t requestedCh, const int8_t* outChannel,
-    int8_t* outScanStart, int8_t* outScanEnd);
+    int8_t outScan[2]);
 WC_HSE_LOCAL int wc_HSE_TryReclaimAbandoned(uint8_t muInstance, int8_t channel,
                                         wc_HSE_AbandonedSlot_t* reclaimedOut,
                                         int checkClean);

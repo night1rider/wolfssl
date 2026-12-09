@@ -106,13 +106,15 @@ typedef struct {
                           (WC_HSE_MU_NUM_CHANNELS * sizeof(uint32_t))];
 } WC_HSE_ALIGNED(WC_HSE_CACHE_LINE_BYTES) wc_HSE_ChannelResponseRow_t;
 
-static wc_HSE_SignalFlagRow_t      s_signal_flags[WC_HSE_NUM_MU_INSTANCES];
-static wc_HSE_ChannelResponseRow_t s_channel_resp[WC_HSE_NUM_MU_INSTANCES];
+static struct {
+    wc_HSE_SignalFlagRow_t      flags[WC_HSE_NUM_MU_INSTANCES];
+    wc_HSE_ChannelResponseRow_t resp[WC_HSE_NUM_MU_INSTANCES];
+} s_muRx;
 
 static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
                                uint32_t muBase, uint32_t mask)
 {
-    volatile uint8_t* flag = &s_signal_flags[muInstance].flags[channel];
+    volatile uint8_t* flag = &s_muRx.flags[muInstance].flags[channel];
     uint32_t rsr;
     uint32_t primask;
     int      drained = 0;
@@ -121,14 +123,16 @@ static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
     rsr = WC_MU_REG_READ32(muBase + WC_MU_RSR_OFFSET);
     if ((rsr & mask) != 0UL) {
         (void)WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
-        wc_MU_DisableInterrupts(muInstance, WC_MU_INT_RESPONSE, mask);
-        *flag = 0;
+        WC_MU_REG_WRITE32(muBase + WC_MU_RCR_OFFSET,
+                          WC_MU_REG_READ32(muBase + WC_MU_RCR_OFFSET) & ~mask);
         drained = 1;
     }
     else if (*flag != 0) {
         /* Late ISR already drained RR and masked RCR. */
-        *flag = 0;
         drained = 1;
+    }
+    if (drained) {
+        *flag = 0;
     }
     WC_HSE_IRQ_RESTORE(primask);
     return drained;
@@ -138,20 +142,22 @@ static WC_INLINE void wc_HSE_MuRxPreArm(uint8_t muInstance, int8_t channel,
                                         uint32_t chMask)
 {
     /* Pre-arm the IRQ wait before writing TR to prevent a missed-edge race. */
-    s_signal_flags[muInstance].flags[channel] = 0;
+    s_muRx.flags[muInstance].flags[channel] = 0;
     WC_HSE_BARRIER_DSB();
     wc_MU_EnableInterrupts(muInstance, WC_MU_INT_RESPONSE, chMask);
     WC_HSE_BARRIER_DSB();
     return;
 }
 
-static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel)
+static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
+                                uint32_t muBase)
 {
-    volatile uint8_t*  flag = &s_signal_flags[muInstance].flags[channel];
-    volatile uint32_t* respSlot = &s_channel_resp[muInstance].resp[channel];
+    volatile uint8_t*  flag = &s_muRx.flags[muInstance].flags[channel];
+    volatile uint32_t* respSlot = &s_muRx.resp[muInstance].resp[channel];
     uint32_t response;
     uint32_t count = 0;
 
+    (void)muBase;
     while (*flag == 0) {
         count++;
         if (count >= WC_HSE_MU_IRQ_TIMEOUT) {
@@ -166,7 +172,7 @@ static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel)
     return response;
 }
 
-void wc_HSE_MU_IRQHandler(uint8_t muInstance)
+WC_NO_INLINE void wc_HSE_MU_IRQHandler(uint8_t muInstance)
 {
     uint32_t muBase;
     uint32_t rsr;
@@ -184,17 +190,13 @@ void wc_HSE_MU_IRQHandler(uint8_t muInstance)
         return;
     }
 
-    for (ch = 0; ch < WC_HSE_MU_NUM_CHANNELS; ch++) {
-        if ((rsr & (1UL << (uint32_t)ch)) != 0UL) {
-            s_channel_resp[muInstance].resp[ch] =
-                WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, ch));
-        }
-    }
-    WC_HSE_BARRIER_DSB();
     wc_MU_DisableInterrupts(muInstance, WC_MU_INT_RESPONSE, rsr);
     for (ch = 0; ch < WC_HSE_MU_NUM_CHANNELS; ch++) {
         if ((rsr & (1UL << (uint32_t)ch)) != 0UL) {
-            s_signal_flags[muInstance].flags[ch] = 1;
+            s_muRx.resp[muInstance].resp[ch] =
+                WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, ch));
+            WC_HSE_BARRIER_DSB();
+            s_muRx.flags[muInstance].flags[ch] = 1;
         }
     }
     return;
@@ -244,8 +246,7 @@ static void wc_HSE_MuRxInit(void)
 
 static void wc_HSE_MuRxDeInit(void)
 {
-    wc_ForceZero((void*)s_signal_flags, sizeof(s_signal_flags));
-    wc_ForceZero((void*)s_channel_resp, sizeof(s_channel_resp));
+    wc_ForceZero((void*)&s_muRx, sizeof(s_muRx));
     return;
 }
 #define WC_HSE_MU_RX_PRE_ARM(mu, ch, mask)  wc_HSE_MuRxPreArm(mu, ch, mask)
@@ -269,11 +270,12 @@ static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
 /* Polling mode: responses are read directly from RSR/RR, no IRQ to arm. */
 #define WC_HSE_MU_RX_PRE_ARM(mu, ch, mask)  ((void)0)
 
-static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel)
+static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
+                                uint32_t muBase)
 {
-    uint32_t muBase = wc_MU_GetBaseAddr(muInstance);
     uint32_t chMask = 1UL << (uint32_t)channel;
 
+    (void)muInstance;
     if (wc_HSE_WaitRegBitsSet(muBase + WC_MU_RSR_OFFSET, chMask,
                               WC_HSE_MU_TIMEOUT) != 0) {
         WOLFSSL_HSE_DEBUG_PRINTF(
@@ -296,29 +298,25 @@ static wc_HSE_AbandonedSlot_t
     s_abandoned[WC_HSE_NUM_MU_INSTANCES][WC_HSE_MU_NUM_CHANNELS];
 
 int wc_HSE_ValidateChannelAcquire(uint8_t muInstance, int8_t requestedCh,
-                                  const int8_t* outChannel,
-                                  int8_t* outScanStart, int8_t* outScanEnd)
+                                  const int8_t* outChannel, int8_t outScan[2])
 {
     if (outChannel == NULL || muInstance >= WC_HSE_NUM_MU_INSTANCES) {
         return BAD_FUNC_ARG;
     }
-    if (requestedCh != WC_HSE_CHANNEL_ANY &&
-        (uint8_t)requestedCh >= WC_HSE_MU_NUM_CHANNELS) {
-        return BAD_FUNC_ARG;
+    if (requestedCh == WC_HSE_CHANNEL_ANY) {
+        outScan[0] = (int8_t)WC_HSE_AUTO_SCAN_FIRST;
+        outScan[1] = (int8_t)(WC_HSE_AUTO_SCAN_LAST + 1);
     }
-    if (!WC_HSE_IS_CHANNEL_ALLOWED(requestedCh)) {
-        return BAD_FUNC_ARG;
+    else {
+        if ((uint8_t)requestedCh >= WC_HSE_MU_NUM_CHANNELS ||
+            !WC_HSE_IS_CHANNEL_ALLOWED(requestedCh)) {
+            return BAD_FUNC_ARG;
+        }
+        outScan[0] = requestedCh;
+        outScan[1] = (int8_t)(requestedCh + 1);
     }
     if (s_hseInitialized == 0U) {
         return WC_HW_E;
-    }
-    if (requestedCh == WC_HSE_CHANNEL_ANY) {
-        *outScanStart = (int8_t)WC_HSE_AUTO_SCAN_FIRST;
-        *outScanEnd   = (int8_t)(WC_HSE_AUTO_SCAN_LAST + 1);
-    }
-    else {
-        *outScanStart = requestedCh;
-        *outScanEnd   = (int8_t)(requestedCh + 1);
     }
     return 0;
 }
@@ -414,16 +412,12 @@ static uint8_t wc_MU_ReadChannelBit(uint8_t muInstance, int8_t channel,
                                     uint32_t regOffset)
 {
     uint32_t muBase = wc_MU_GetChannelBase(muInstance, channel);
-    uint32_t reg;
 
     if (muBase == 0U) {
-        return 0;
+        return 0U;
     }
-    reg = WC_MU_REG_READ32(muBase + regOffset);
-    if ((reg & (1UL << (uint32_t)channel)) != 0UL) {
-        return 1U;
-    }
-    return 0U;
+    return (uint8_t)((WC_MU_REG_READ32(muBase + regOffset) >>
+                      (uint32_t)channel) & 1UL);
 }
 
 uint8_t wc_MU_IsTransmitReady(uint8_t muInstance, int8_t channel)
@@ -452,16 +446,6 @@ uint8_t wc_MU_IsChannelClean(uint8_t muInstance, int8_t channel)
     return 1;
 }
 
-static uint32_t wc_MU_IE_RegOffset(wc_MU_InterruptType_t type)
-{
-    switch (type) {
-        case WC_MU_INT_ACK_REQUEST: return WC_MU_TCR_OFFSET;
-        case WC_MU_INT_RESPONSE:    return WC_MU_RCR_OFFSET;
-        case WC_MU_INT_SYS_EVENT:   return WC_MU_GIER_OFFSET;
-        default:                    return 0U;
-    }
-}
-
 static void wc_MU_SetInterruptMask(uint8_t muInstance,
                                    wc_MU_InterruptType_t type,
                                    uint32_t mask, int enable)
@@ -471,15 +455,17 @@ static void wc_MU_SetInterruptMask(uint8_t muInstance,
     uint32_t reg;
     uint32_t primask;
 
-    offset = wc_MU_IE_RegOffset(type);
-    if (offset == 0U) {
-        return;
+    switch (type) {
+        case WC_MU_INT_ACK_REQUEST: offset = WC_MU_TCR_OFFSET;  break;
+        case WC_MU_INT_RESPONSE:    offset = WC_MU_RCR_OFFSET;  break;
+        case WC_MU_INT_SYS_EVENT:   offset = WC_MU_GIER_OFFSET; break;
+        default:                    return;
     }
     muBase = wc_MU_GetBaseAddr(muInstance);
     if (muBase == 0U) {
         return;
     }
-    if (type == WC_MU_INT_ACK_REQUEST || type == WC_MU_INT_RESPONSE) {
+    if (type != WC_MU_INT_SYS_EVENT) {
         mask &= WC_MU_CHANNEL_MASK;
     }
 
@@ -555,10 +541,12 @@ int wc_MU_SendRequest(uint8_t muInstance, int8_t channel,
 
 uint32_t wc_MU_ReceiveResponse(uint8_t muInstance, int8_t channel)
 {
-    if (wc_MU_GetChannelBase(muInstance, channel) == 0U) {
+    uint32_t muBase = wc_MU_GetChannelBase(muInstance, channel);
+
+    if (muBase == 0U) {
         return WC_HSE_SRV_RSP_GENERAL_ERROR;
     }
-    return wc_HSE_MuRxWait(muInstance, channel);
+    return wc_HSE_MuRxWait(muInstance, channel, muBase);
 }
 
 uint16_t wc_HSE_MU_GetHseStatus(uint8_t muInstance)
@@ -762,9 +750,6 @@ static int wc_HSE_SrvUsesDflash(const wc_hseSrvDescriptor_t *pDescriptor)
 #endif
     }
 
-    if (keyHandle == HSE_INVALID_KEY_HANDLE) {
-        return 0;
-    }
     if (GET_CATALOG_ID(keyHandle) == HSE_KEY_CATALOG_ID_NVM) {
         return 1;
     }
@@ -891,7 +876,6 @@ static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen)
             srvDesc->hseSrv.getAttrReq.pAttr   = (HOST_ADDR)(uintptr_t)attrBuf;
 
             WC_HSE_CACHE_CLEAN(attrBuf, paddedSize);
-            WC_HSE_MEMORY_BARRIER();
             sendRet = wc_HSE_SendServiceRequest(WC_HSE_MU_DEFAULT, channel,
                                                 (wc_hseSrvDescriptor_t*)srvDesc,
                                                 &response);
@@ -914,7 +898,6 @@ static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen)
             }
         }
         wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
-        WC_HSE_MEMORY_BARRIER();
     }
 
     wc_HSE_DmaFree(attrBuf, outLen, NULL);
@@ -944,21 +927,11 @@ uint32_t wc_HSE_GetFwVersion(uint8_t* pMajor, uint8_t* pMinor, uint16_t* pPatch)
 
 uint32_t wc_HSE_GetLifecycle(uint8_t* lifecycleState)
 {
-    wc_hseAttrSecureLifecycle_t lifecycle;
-    uint32_t rsp;
-
     if (lifecycleState == NULL) {
         return (uint32_t)BAD_FUNC_ARG;
     }
-
-    rsp = wc_HSE_GetAttr(HSE_SECURE_LIFECYCLE_ATTR_ID, &lifecycle,
-                         (uint32_t)sizeof(lifecycle));
-    if (rsp != WC_HSE_SRV_RSP_OK) {
-        return rsp;
-    }
-
-    *lifecycleState = lifecycle;
-    return WC_HSE_SRV_RSP_OK;
+    return wc_HSE_GetAttr(HSE_SECURE_LIFECYCLE_ATTR_ID, lifecycleState,
+                          (uint32_t)sizeof(wc_hseAttrSecureLifecycle_t));
 }
 
 static void wc_HSE_DisableAllMuInterrupts(void)

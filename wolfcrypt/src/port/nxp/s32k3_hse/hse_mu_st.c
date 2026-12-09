@@ -60,12 +60,11 @@ int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
 {
     int ret;
     int8_t ch;
-    int8_t scanStart;
-    int8_t scanEnd;
+    int8_t scan[2];
     uint32_t waitCount = 0;
 
     ret = wc_HSE_ValidateChannelAcquire(muInstance, requestedCh, outChannel,
-                                        &scanStart, &scanEnd);
+                                        scan);
     if (ret != 0) {
         return ret;
     }
@@ -74,7 +73,7 @@ int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
         return ret;
     }
     while (1) {
-        for (ch = scanStart; ch < scanEnd; ch++) {
+        for (ch = scan[0]; ch < scan[1]; ch++) {
             wc_HSE_AbandonedSlot_t reclaimed;
             reclaimed.active = 0U;
             if (wc_HSE_TryReclaimAbandoned(muInstance, ch, &reclaimed, 1)) {

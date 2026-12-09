@@ -412,17 +412,16 @@ static int wc_HSE_AcquirePooledSlot(uint8_t muInstance, int isChannel,
 int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
                          int8_t* outChannel)
 {
-    int8_t scanStart;
-    int8_t scanEnd;
+    int8_t scan[2];
     int    ret;
 
     ret = wc_HSE_ValidateChannelAcquire(muInstance, requestedCh, outChannel,
-                                        &scanStart, &scanEnd);
+                                        scan);
     if (ret != 0) {
         return ret;
     }
 
-    return wc_HSE_AcquirePooledSlot(muInstance, 1, scanStart, scanEnd,
+    return wc_HSE_AcquirePooledSlot(muInstance, 1, scan[0], scan[1],
                                     outChannel);
 }
 
