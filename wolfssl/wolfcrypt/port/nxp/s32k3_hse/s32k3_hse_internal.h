@@ -154,6 +154,14 @@ WC_HSE_LOCAL volatile wc_hseSrvDescriptor_t*
     wc_HSE_PrepareDescriptor_ex(uint32_t serviceId, uint8_t muInstance,
                                 int8_t channel, void* heap);
 
+/* Scan range array indices for wc_HSE_ValidateChannelAcquire(). */
+#define WC_HSE_SCAN_START               0
+#define WC_HSE_SCAN_END                 1
+
+/* checkClean modes for wc_HSE_TryReclaimAbandoned(). */
+#define WC_HSE_RECLAIM_ONLY             0
+#define WC_HSE_RECLAIM_CHECK_CLEAN      1
+
 /* Internal quarantine/pool glue between hse_mu.c and hse_mu_{st,mt}.c. */
 WC_HSE_LOCAL int wc_HSE_ValidateChannelAcquire(
     uint8_t muInstance, int8_t requestedCh, const int8_t* outChannel,
@@ -171,9 +179,11 @@ WC_HSE_LOCAL void wc_HSE_FreeReclaimed(wc_HSE_AbandonedSlot_t* slot);
 #define WC_HSE_LOCK_MU_IF_INIT(mu)         0
 #define WC_HSE_UNLOCK_MU(mu, locked)       do { (void)(mu); (void)(locked); } \
                                            while (0)
+#define WC_HSE_LOCK_ACQUIRE                0
+#define WC_HSE_LOCK_HELD                   1
 WC_HSE_LOCAL void wc_HSE_ReclaimAll(int lockHeld);
-#define WC_HSE_RECLAIM_ALL_ABANDONED()     wc_HSE_ReclaimAll(0)
-#define WC_HSE_DEINIT_RECLAIM_ABANDONED()  wc_HSE_ReclaimAll(1)
+#define WC_HSE_RECLAIM_ALL_ABANDONED()    wc_HSE_ReclaimAll(WC_HSE_LOCK_ACQUIRE)
+#define WC_HSE_DEINIT_RECLAIM_ABANDONED() wc_HSE_ReclaimAll(WC_HSE_LOCK_HELD)
 #else
 WC_HSE_LOCAL int  wc_HSE_InitMuMutexes(void);
 WC_HSE_LOCAL void wc_HSE_DeInitMuMutexes(void);

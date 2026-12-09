@@ -32,6 +32,8 @@
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 
 #define WC_HSE_MAX_TICKET_QUEUE  64U
+#define WC_HSE_POOL_STREAM       0
+#define WC_HSE_POOL_CHANNEL      1
 
 /* Per-MU FIFO ticket lock. Trailing pad + alignment keep locks[0] and
  * locks[1] on different cache lines. cancelled_mask bit k (1..63) marks a
@@ -62,6 +64,23 @@ static wc_HSE_TicketLock_t       s_channel_locks[WC_HSE_NUM_MU_INSTANCES];
 static wc_HSE_ChannelClaimRow_t  s_channel_claims[WC_HSE_NUM_MU_INSTANCES];
 static wc_HSE_TicketLock_t       s_stream_locks[WC_HSE_NUM_MU_INSTANCES];
 static wc_HSE_StreamClaimRow_t   s_stream_claims[WC_HSE_NUM_MU_INSTANCES];
+
+#ifdef WOLFSSL_S32K3_DEBUG_TICKETS
+/* Cache-line isolated flight counter so DCIMVAC never clobbers adjacent .bss */
+typedef struct {
+    uint32_t count;
+    uint8_t  _pad[WC_HSE_CACHE_LINE_BYTES - sizeof(uint32_t)];
+} WC_HSE_ALIGNED(WC_HSE_CACHE_LINE_BYTES) wc_HSE_FlightCounter_t;
+
+static wc_HSE_FlightCounter_t s_channel_flight_count[WC_HSE_NUM_MU_INSTANCES];
+
+static void wc_HSE_ProbeChannelSaturation(uint8_t muInstance);
+#define WC_HSE_PROBE_CHANNEL_SATURATION(mu, isCh) \
+    do { if (isCh) { wc_HSE_ProbeChannelSaturation(mu); } } while (0)
+#else
+/* Debug ticket instrumentation disabled: skip channel saturation probe. */
+#define WC_HSE_PROBE_CHANNEL_SATURATION(mu, isCh)  ((void)0)
+#endif /* WOLFSSL_S32K3_DEBUG_TICKETS */
 
 int wc_HSE_InitMuMutexes(void)
 {
@@ -94,14 +113,6 @@ void wc_HSE_DeInitMuMutexes(void)
 }
 
 #ifdef WOLFSSL_S32K3_DEBUG_TICKETS
-/* Cache-line isolated flight counter so DCIMVAC never clobbers adjacent .bss */
-typedef struct {
-    uint32_t count;
-    uint8_t  _pad[WC_HSE_CACHE_LINE_BYTES - sizeof(uint32_t)];
-} WC_HSE_ALIGNED(WC_HSE_CACHE_LINE_BYTES) wc_HSE_FlightCounter_t;
-
-static wc_HSE_FlightCounter_t s_channel_flight_count[WC_HSE_NUM_MU_INSTANCES];
-
 static uint32_t wc_HSE_DebugReadTicket(const wc_HSE_TicketLock_t* locks,
                                        uint8_t muInstance)
 {
@@ -186,11 +197,6 @@ static void wc_HSE_ProbeChannelSaturation(uint8_t muInstance)
                                       WC_HSE_DEBUG_FLIGHT_INCREMENT, NULL);
     return;
 }
-#define WC_HSE_PROBE_CHANNEL_SATURATION(mu, isCh) \
-    do { if (isCh) { wc_HSE_ProbeChannelSaturation(mu); } } while (0)
-#else
-/* Debug ticket instrumentation disabled: skip channel saturation probe. */
-#define WC_HSE_PROBE_CHANNEL_SATURATION(mu, isCh)  ((void)0)
 #endif /* WOLFSSL_S32K3_DEBUG_TICKETS */
 
 int wc_HSE_LockMuIfInit(uint8_t muInstance)
@@ -228,7 +234,8 @@ void wc_HSE_ReclaimAllAbandoned(void)
             if (wc_LockMutex(&s_mu_mutex[mu]) == 0) {
                 volatile uint8_t* claim = &s_channel_claims[mu].claims[ch];
                 if (*claim == 0) {
-                    (void)wc_HSE_TryReclaimAbandoned(mu, ch, &reclaimed, 0);
+                    (void)wc_HSE_TryReclaimAbandoned(mu, ch, &reclaimed,
+                                                     WC_HSE_RECLAIM_ONLY);
                     if (reclaimed.active) {
                         /* Hold channel claim across wc_HSE_FreeReclaimed
                          * so no concurrent acquirer reuses a static slot
@@ -325,7 +332,8 @@ static int8_t wc_HSE_TryClaimSlotLocked(
             continue;
         }
         if (isChannel &&
-            !wc_HSE_TryReclaimAbandoned(muInstance, slot, reclaimedOut, 1)) {
+            !wc_HSE_TryReclaimAbandoned(muInstance, slot, reclaimedOut,
+                                        WC_HSE_RECLAIM_CHECK_CLEAN)) {
             continue;
         }
         claims[slot] = 1;
@@ -421,8 +429,9 @@ int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
         return ret;
     }
 
-    return wc_HSE_AcquirePooledSlot(muInstance, 1, scan[0], scan[1],
-                                    outChannel);
+    return wc_HSE_AcquirePooledSlot(muInstance, WC_HSE_POOL_CHANNEL,
+                                    scan[WC_HSE_SCAN_START],
+                                    scan[WC_HSE_SCAN_END], outChannel);
 }
 
 static void wc_HSE_ReleaseSlot(uint8_t muInstance, int isChannel, int8_t slot)
@@ -457,7 +466,7 @@ static void wc_HSE_ReleaseSlot(uint8_t muInstance, int isChannel, int8_t slot)
 
 void wc_MU_ReleaseChannel(uint8_t muInstance, int8_t channel)
 {
-    wc_HSE_ReleaseSlot(muInstance, 1, channel);
+    wc_HSE_ReleaseSlot(muInstance, WC_HSE_POOL_CHANNEL, channel);
     return;
 }
 
@@ -470,14 +479,14 @@ int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
         return WC_HW_E;
     }
 
-    return wc_HSE_AcquirePooledSlot(muInstance, 0, 0,
+    return wc_HSE_AcquirePooledSlot(muInstance, WC_HSE_POOL_STREAM, 0,
                                     (int8_t)WC_HSE_STREAMS_PER_MU,
                                     outStreamId);
 }
 
 void wc_HSE_ReleaseStream(uint8_t muInstance, int8_t streamId)
 {
-    wc_HSE_ReleaseSlot(muInstance, 0, streamId);
+    wc_HSE_ReleaseSlot(muInstance, WC_HSE_POOL_STREAM, streamId);
     return;
 }
 

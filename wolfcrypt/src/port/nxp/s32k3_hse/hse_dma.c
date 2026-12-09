@@ -34,11 +34,56 @@
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 
 /* =============================================================================
- *  DMA Heap Allocation (Cache-Line Aligned vs Standard)
+ *  File-Scoped Macros, Types & Static Storage
  * ===========================================================================*/
 
 #define WC_HSE_ALIGN_UP(sz) \
     (((sz) + (WC_HSE_CACHE_LINE_BYTES - 1U)) & ~(WC_HSE_CACHE_LINE_BYTES - 1U))
+
+#ifdef WC_HSE_STRICT_CACHE_ALIGN
+#define WC_HSE_DMA_CLEAN_SZ(sz)  WC_HSE_ALIGN_UP(sz)
+#define WC_HSE_DMA_RAW_PTR(ptr)  (*((void**)((uintptr_t)(ptr) - sizeof(void*))))
+#else
+#define WC_HSE_DMA_CLEAN_SZ(sz)  (sz)
+#define WC_HSE_DMA_RAW_PTR(ptr)  (ptr)
+#endif
+
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+#define WC_HSE_DMA_LIMIT \
+    ((uint32_t)WC_HSE_DMA_REACHABLE_END - (uint32_t)WC_HSE_DMA_REACHABLE_BASE)
+#endif
+
+#ifdef WC_HSE_NO_ALLOC
+/* Static per-(MU, channel) non-cacheable bounce slots used when dynamic
+ * allocation is disabled. Each 64B slot (2 cache lines) stays quarantined via
+ * s_abandoned[mu][ch] on timeout until drained, so HSE DMA never targets
+ * caller-owned or DRBG seed memory. */
+static uint8_t s_staticBounce[WC_HSE_NUM_MU_INSTANCES]
+                             [WC_HSE_MU_NUM_CHANNELS]
+                             [WC_HSE_STATIC_BOUNCE_SIZE] WC_HSE_NC_ATTR;
+#endif
+
+#ifdef WC_HSE_ENABLE_SHARED_MEM
+#ifdef WC_HSE_ADMIN_CHANNEL
+#define WC_HSE_DESC_CH_BASE     0
+#else
+#define WC_HSE_DESC_CH_BASE     1
+#endif
+#define WC_HSE_DESC_SLOTS       (WC_HSE_MU_NUM_CHANNELS - WC_HSE_DESC_CH_BASE)
+
+typedef union {
+    wc_hseSrvDescriptor_t desc;
+    uint8_t pad[WC_HSE_ALIGN_UP(sizeof(wc_hseSrvDescriptor_t))];
+} wc_hseDescSlot_t;
+
+static wc_hseDescSlot_t
+    wc_hse_desc[WC_HSE_NUM_MU_INSTANCES][WC_HSE_DESC_SLOTS]
+    WC_HSE_NC_ATTR;
+#endif
+
+/* =============================================================================
+ *  DMA Heap Allocation (Cache-Line Aligned vs Standard)
+ * ===========================================================================*/
 
 #ifdef WC_HSE_STRICT_CACHE_ALIGN
 /* Allocate a cache-line aligned and padded buffer from XMALLOC so DCIMVAC
@@ -53,7 +98,7 @@ void* wc_HSE_DmaAlloc(uint32_t size, void* heap, uint32_t* outPaddedSize)
     uintptr_t alignedAddr;
     void**    rawSlot;
 
-    if (size > (0xFFFFFFFFUL - (align * 2U) - (uint32_t)sizeof(void*))) {
+    if (size > (UINT32_MAX - (align * 2U) - (uint32_t)sizeof(void*))) {
         return NULL;
     }
 
@@ -72,8 +117,6 @@ void* wc_HSE_DmaAlloc(uint32_t size, void* heap, uint32_t* outPaddedSize)
     *outPaddedSize = paddedSize;
     return (void*)alignedAddr;
 }
-#define WC_HSE_DMA_CLEAN_SZ(sz)  WC_HSE_ALIGN_UP(sz)
-#define WC_HSE_DMA_RAW_PTR(ptr)  (*((void**)((uintptr_t)(ptr) - sizeof(void*))))
 #else /* !WC_HSE_STRICT_CACHE_ALIGN */
 void* wc_HSE_DmaAlloc(uint32_t size, void* heap, uint32_t* outPaddedSize)
 {
@@ -83,19 +126,7 @@ void* wc_HSE_DmaAlloc(uint32_t size, void* heap, uint32_t* outPaddedSize)
     }
     return ptr;
 }
-#define WC_HSE_DMA_CLEAN_SZ(sz)  (sz)
-#define WC_HSE_DMA_RAW_PTR(ptr)  (ptr)
 #endif /* WC_HSE_STRICT_CACHE_ALIGN */
-
-#ifdef WC_HSE_NO_ALLOC
-/* Static per-(MU, channel) non-cacheable bounce slots used when dynamic
- * allocation is disabled. Each 64B slot (2 cache lines) stays quarantined via
- * s_abandoned[mu][ch] on timeout until drained, so HSE DMA never targets
- * caller-owned or DRBG seed memory. */
-static uint8_t s_staticBounce[WC_HSE_NUM_MU_INSTANCES]
-                             [WC_HSE_MU_NUM_CHANNELS]
-                             [WC_HSE_STATIC_BOUNCE_SIZE] WC_HSE_NC_ATTR;
-#endif
 
 void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize, void* heap)
 {
@@ -123,9 +154,6 @@ void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize, void* heap)
  * ===========================================================================*/
 
 #ifdef WC_HSE_ZERO_COPY_ENABLED
-#define WC_HSE_DMA_LIMIT \
-    ((uint32_t)WC_HSE_DMA_REACHABLE_END - (uint32_t)WC_HSE_DMA_REACHABLE_BASE)
-
 int wc_HSE_CanDma(const void *p, uint32_t len)
 {
     uint32_t a   = (uint32_t)(uintptr_t)p;
@@ -157,7 +185,7 @@ uint32_t wc_HSE_BufferSetup_ex(uint32_t numSegments,
     uint8_t* p;
 
     for (i = 0; i < numSegments; i++) {
-        if (segmentSizes[i] > 0xFFFFFFFFUL - totalSize) {
+        if (segmentSizes[i] > UINT32_MAX - totalSize) {
             return WC_HSE_SRV_RSP_INVALID_PARAM;
         }
         totalSize += segmentSizes[i];
@@ -232,22 +260,6 @@ uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
  * ===========================================================================*/
 
 #ifdef WC_HSE_ENABLE_SHARED_MEM
-#ifdef WC_HSE_ADMIN_CHANNEL
-#define WC_HSE_DESC_CH_BASE     0
-#else
-#define WC_HSE_DESC_CH_BASE     1
-#endif
-#define WC_HSE_DESC_SLOTS       (WC_HSE_MU_NUM_CHANNELS - WC_HSE_DESC_CH_BASE)
-
-typedef union {
-    wc_hseSrvDescriptor_t desc;
-    uint8_t pad[WC_HSE_ALIGN_UP(sizeof(wc_hseSrvDescriptor_t))];
-} wc_hseDescSlot_t;
-
-static wc_hseDescSlot_t
-    wc_hse_desc[WC_HSE_NUM_MU_INSTANCES][WC_HSE_DESC_SLOTS]
-    WC_HSE_NC_ATTR;
-
 void wc_HSE_ZeroSharedDescriptors(void)
 {
     wc_ForceZero((void*)wc_hse_desc, sizeof(wc_hse_desc));

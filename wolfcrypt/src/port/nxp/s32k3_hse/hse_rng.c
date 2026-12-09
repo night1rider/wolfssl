@@ -31,24 +31,52 @@
 #include <wolfssl/wolfcrypt/memory.h>
 
 /* =============================================================================
- *  Low-Level HSE RNG HAL Services
+ *  File-Scoped Macros & Static Tables
  * ===========================================================================*/
 
-#define WC_HSE_RNG_FLAG_MULTI           (1UL << 10)
+#define WC_HSE_RNG_CLASS_MASK           0xFFU
+#define WC_HSE_RNG_MODE_SHIFT           8U
+#define WC_HSE_RNG_MODE_MASK            0x3U
+#define WC_HSE_RNG_MULTI_SHIFT          10U
+#define WC_HSE_RNG_FLAG_MULTI           (1UL << WC_HSE_RNG_MULTI_SHIFT)
 #define WC_HSE_RNG_IS_MULTI(v)          (((v) & WC_HSE_RNG_FLAG_MULTI) != 0UL)
-#define WC_HSE_RNG_UNPACK_CLASS(v)      ((uint8_t)((v) & 0xFFU))
+#define WC_HSE_RNG_UNPACK_CLASS(v) \
+    ((uint8_t)((v) & WC_HSE_RNG_CLASS_MASK))
 
 #ifdef WC_HSE_ZERO_COPY_ENABLED
     #define WC_HSE_RNG_IS_BOUNCE(b)     (b)
     #define WC_HSE_RNG_PACK(cls, mode) \
-        ((uint32_t)(cls) | ((uint32_t)(mode) << 8))
-    #define WC_HSE_RNG_UNPACK_MODE(v)   ((int)(((v) >> 8) & 0x3U))
+        ((uint32_t)(cls) | ((uint32_t)(mode) << WC_HSE_RNG_MODE_SHIFT))
+    #define WC_HSE_RNG_UNPACK_MODE(v) \
+        ((int)(((v) >> WC_HSE_RNG_MODE_SHIFT) & WC_HSE_RNG_MODE_MASK))
 #else
     /* Zero-copy disabled: always bounce so dead zero-copy branches drop out. */
     #define WC_HSE_RNG_IS_BOUNCE(b)     1
     #define WC_HSE_RNG_PACK(cls, mode)  ((uint32_t)(cls))
     #define WC_HSE_RNG_UNPACK_MODE(v)   WC_HSE_RNG_MODE_BOUNCE
 #endif
+
+#ifndef WOLFSSL_S32K3_NO_RNG_PRINT
+    #define WC_HSE_RNG_CB_PRINTF  WOLFSSL_S32K3_DEBUG_CRYPTOCB_PRINTF
+#else
+    /* RNG CryptoCB logging suppressed: compiles to no-op. */
+    #define WC_HSE_RNG_CB_PRINTF(...)  ((void)0)
+#endif
+
+static const int s_rngDevIds[] = {
+    WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0,
+    WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0,
+    WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0,
+#if (WC_HSE_NUM_MU_INSTANCES >= 2)
+    WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1,
+    WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1,
+    WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1,
+#endif
+};
+
+/* =============================================================================
+ *  Low-Level HSE RNG HAL Services
+ * ===========================================================================*/
 
 static uint32_t wc_HSE_GetRandomInternal(uint8_t muInstance,
                                          int8_t requestedCh,
@@ -243,13 +271,6 @@ uint32_t wc_HSE_GetRandomNumbers_alloc_ex(uint8_t muInstance,
  *  wolfCrypt RNG / SEED CryptoCB Handlers
  * ===========================================================================*/
 
-#ifndef WOLFSSL_S32K3_NO_RNG_PRINT
-    #define WC_HSE_RNG_CB_PRINTF  WOLFSSL_S32K3_DEBUG_CRYPTOCB_PRINTF
-#else
-    /* RNG CryptoCB logging suppressed: compiles to no-op. */
-    #define WC_HSE_RNG_CB_PRINTF(...)  ((void)0)
-#endif
-
 int wc_S32K3_CryptoCb_Rng(wc_CryptoInfo* info)
 {
     return wc_S32K3_CryptoCb_RngPerTuple(WC_DEFAULT_RNG_DEVID, info, NULL);
@@ -395,17 +416,6 @@ int wc_S32K3_CryptoCb_RngPerTuple(int devId, wc_CryptoInfo* info, void* ctx)
         "\t<== CryptoCB: RNG - Complete (ret=%d)\r\n", ret);
     return ret;
 }
-
-static const int s_rngDevIds[] = {
-    WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0,
-    WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0,
-    WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0,
-#if (WC_HSE_NUM_MU_INSTANCES >= 2)
-    WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1,
-    WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1,
-    WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1,
-#endif
-};
 
 int wc_S32K3_RegisterRngDevices(void)
 {

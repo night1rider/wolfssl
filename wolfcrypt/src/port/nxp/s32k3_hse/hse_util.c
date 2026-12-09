@@ -56,6 +56,13 @@
     #endif
 #endif
 
+#ifndef WC_S32K3_PRINTF_BUF_SIZE
+    #define WC_S32K3_PRINTF_BUF_SIZE 256
+#endif
+#ifndef WC_S32K3_UART_TIMEOUT
+    #define WC_S32K3_UART_TIMEOUT    0xFFFFFFFFUL
+#endif
+
 #ifndef SINGLE_THREADED
 static wolfSSL_Mutex s_wc_s32k3_print_mtx;
 static int s_wc_s32k3_print_mtx_inited = 0;
@@ -74,7 +81,7 @@ void wc_s32k3_printf_init(void)
 
 int wc_s32k3_printf(const char *fmt, ...)
 {
-    char buffer[256];
+    char buffer[WC_S32K3_PRINTF_BUF_SIZE];
     va_list args;
     int ret;
     int sendOk;
@@ -116,11 +123,11 @@ int wc_s32k3_printf(const char *fmt, ...)
 #if defined(WOLFSSL_S32K3_PRINTF_LPUART_IP)
     sendOk = (Lpuart_Uart_Ip_SyncSend(WC_PRINTF_UART_CHANNEL,
                                       (const uint8_t*)buffer, (uint32)ret,
-                                      0xFFFFFFFFUL) ==
+                                      WC_S32K3_UART_TIMEOUT) ==
               LPUART_UART_IP_STATUS_SUCCESS);
 #else
     sendOk = (Uart_SyncSend(WC_PRINTF_UART_CHANNEL, (const uint8_t*)buffer,
-                            (uint32)ret, 0xFFFFFFFFUL) == E_OK);
+                            (uint32)ret, WC_S32K3_UART_TIMEOUT) == E_OK);
 #endif
 
 #ifndef SINGLE_THREADED

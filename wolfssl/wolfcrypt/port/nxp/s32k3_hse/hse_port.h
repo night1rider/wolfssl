@@ -668,14 +668,18 @@ WC_HSE_API uint8_t wc_MU_IsTransmitReady(uint8_t muInstance, int8_t channel);
 WC_HSE_API uint8_t wc_MU_IsReceiveReady(uint8_t muInstance, int8_t channel);
 WC_HSE_API uint8_t wc_MU_IsChannelClean(uint8_t muInstance, int8_t channel);
 
-/* Enable/disable MU interrupt bits (no-op on invalid args; clipped to
- * WC_MU_CHANNEL_MASK for TCR/RCR, full 32-bit mask for GIER). */
-WC_HSE_API void wc_MU_EnableInterrupts(uint8_t muInstance,
-                                    wc_MU_InterruptType_t type,
-                                    uint32_t mask);
-WC_HSE_API void wc_MU_DisableInterrupts(uint8_t muInstance,
-                                     wc_MU_InterruptType_t type,
-                                     uint32_t mask);
+/* Enable (enable != 0) or disable (enable == 0) MU interrupt bits (no-op on
+ * invalid args; clipped to WC_MU_CHANNEL_MASK for TCR/RCR, full 32-bit mask
+ * for GIER). */
+#define WC_MU_INT_DISABLE  0
+#define WC_MU_INT_ENABLE   1
+WC_HSE_API void wc_MU_SetInterruptMask(uint8_t muInstance,
+                                       wc_MU_InterruptType_t type,
+                                       uint32_t mask, int enable);
+#define wc_MU_EnableInterrupts(mu, type, mask) \
+    wc_MU_SetInterruptMask((mu), (type), (mask), WC_MU_INT_ENABLE)
+#define wc_MU_DisableInterrupts(mu, type, mask) \
+    wc_MU_SetInterruptMask((mu), (type), (mask), WC_MU_INT_DISABLE)
 
 /* Low-level MU TX/RX on a caller-owned channel. Send returns 0 or -1;
  * Receive returns HSE status or WC_HSE_SRV_RSP_TIMEOUT on timeout. */

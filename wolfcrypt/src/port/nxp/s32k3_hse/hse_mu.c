@@ -43,7 +43,7 @@
 #endif
 
 /* =============================================================================
- *  MU Receive Transport (IRQ vs Polling)
+ *  File-Scoped Macros, Types & Static Storage
  * ===========================================================================*/
 
 #define WC_MU_TR_ADDR(base, ch)  ((base) + WC_MU_TR_OFFSET + \
@@ -55,7 +55,57 @@
     (((WC_MU_REG_READ32((base) + WC_MU_TSR_OFFSET) & (mask)) != 0UL) && \
      ((WC_MU_REG_READ32((base) + WC_MU_FSR_OFFSET) & (mask)) == 0UL))
 
+#define WC_MU_INT_MASK_ALL  0xFFFFFFFFUL
+
+#ifndef WC_HSE_DISABLE_IRQ
+/* Per-(mu, ch) IRQ completion flag (1=ready, 0=idle). Only this core's task
+ * and ISR touch it, so no cache op is performed on it. */
+typedef struct {
+    volatile uint8_t flags[WC_HSE_MU_NUM_CHANNELS];
+    uint8_t          _pad[WC_HSE_CACHE_LINE_BYTES - WC_HSE_MU_NUM_CHANNELS];
+} WC_HSE_ALIGNED(WC_HSE_CACHE_LINE_BYTES) wc_HSE_SignalFlagRow_t;
+
+/* Per-(mu, ch) response slot - ISR drains RR here before setting the flag. */
+typedef struct {
+    volatile uint32_t resp[WC_HSE_MU_NUM_CHANNELS];
+    uint8_t           _pad[WC_HSE_CACHE_LINE_BYTES -
+                          (WC_HSE_MU_NUM_CHANNELS * sizeof(uint32_t))];
+} WC_HSE_ALIGNED(WC_HSE_CACHE_LINE_BYTES) wc_HSE_ChannelResponseRow_t;
+
+static struct {
+    wc_HSE_SignalFlagRow_t      flags[WC_HSE_NUM_MU_INSTANCES];
+    wc_HSE_ChannelResponseRow_t resp[WC_HSE_NUM_MU_INSTANCES];
+} s_muRx;
+
+static WC_INLINE void wc_HSE_MuRxPreArm(uint8_t muInstance, int8_t channel,
+                                        uint32_t chMask);
+static void wc_HSE_MuRxInit(void);
+static void wc_HSE_MuRxDeInit(void);
+#define WC_HSE_MU_RX_PRE_ARM(mu, ch, mask)  wc_HSE_MuRxPreArm(mu, ch, mask)
+#define WC_HSE_MU_RX_INIT()                 wc_HSE_MuRxInit()
+#define WC_HSE_MU_RX_DEINIT()               wc_HSE_MuRxDeInit()
+#else
+/* Polling mode: responses are read directly from RSR/RR, no IRQ to arm. */
+#define WC_HSE_MU_RX_PRE_ARM(mu, ch, mask)  ((void)0)
+#define WC_HSE_MU_RX_INIT()                 ((void)0)
+#define WC_HSE_MU_RX_DEINIT()               ((void)0)
+#endif /* !WC_HSE_DISABLE_IRQ */
+
+#ifndef WC_HSE_NO_DFLASH_WAIT
+static int wc_HSE_WaitDflashIfNeeded(const wc_hseSrvDescriptor_t *pDescriptor);
+#define WC_HSE_WAIT_DFLASH_IF_NEEDED(pDesc)  wc_HSE_WaitDflashIfNeeded(pDesc)
+#else
+/* Data-flash busy wait disabled: nothing to poll before MU TX. */
+#define WC_HSE_WAIT_DFLASH_IF_NEEDED(pDesc)  0
+#endif /* !WC_HSE_NO_DFLASH_WAIT */
+
 static volatile unsigned int s_hseInitialized = 0U;
+static wc_HSE_AbandonedSlot_t
+    s_abandoned[WC_HSE_NUM_MU_INSTANCES][WC_HSE_MU_NUM_CHANNELS];
+
+/* =============================================================================
+ *  MU Receive Transport (IRQ vs Polling)
+ * ===========================================================================*/
 
 static uint32_t wc_MU_GetChannelBase(uint8_t muInstance, int8_t channel)
 {
@@ -92,25 +142,6 @@ static int wc_HSE_WaitHseStatusBit(uint8_t muInstance, uint16_t statusBit,
 }
 
 #ifndef WC_HSE_DISABLE_IRQ
-/* Per-(mu, ch) IRQ completion flag (1=ready, 0=idle). Only this core's task
- * and ISR touch it, so no cache op is performed on it. */
-typedef struct {
-    volatile uint8_t flags[WC_HSE_MU_NUM_CHANNELS];
-    uint8_t          _pad[WC_HSE_CACHE_LINE_BYTES - WC_HSE_MU_NUM_CHANNELS];
-} WC_HSE_ALIGNED(WC_HSE_CACHE_LINE_BYTES) wc_HSE_SignalFlagRow_t;
-
-/* Per-(mu, ch) response slot - ISR drains RR here before setting the flag. */
-typedef struct {
-    volatile uint32_t resp[WC_HSE_MU_NUM_CHANNELS];
-    uint8_t           _pad[WC_HSE_CACHE_LINE_BYTES -
-                          (WC_HSE_MU_NUM_CHANNELS * sizeof(uint32_t))];
-} WC_HSE_ALIGNED(WC_HSE_CACHE_LINE_BYTES) wc_HSE_ChannelResponseRow_t;
-
-static struct {
-    wc_HSE_SignalFlagRow_t      flags[WC_HSE_NUM_MU_INSTANCES];
-    wc_HSE_ChannelResponseRow_t resp[WC_HSE_NUM_MU_INSTANCES];
-} s_muRx;
-
 static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
                                uint32_t muBase, uint32_t mask)
 {
@@ -249,9 +280,6 @@ static void wc_HSE_MuRxDeInit(void)
     wc_ForceZero((void*)&s_muRx, sizeof(s_muRx));
     return;
 }
-#define WC_HSE_MU_RX_PRE_ARM(mu, ch, mask)  wc_HSE_MuRxPreArm(mu, ch, mask)
-#define WC_HSE_MU_RX_INIT()                 wc_HSE_MuRxInit()
-#define WC_HSE_MU_RX_DEINIT()               wc_HSE_MuRxDeInit()
 #else /* WC_HSE_DISABLE_IRQ (polling mode) */
 static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
                                uint32_t muBase, uint32_t mask)
@@ -267,9 +295,6 @@ static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
     return 0;
 }
 
-/* Polling mode: responses are read directly from RSR/RR, no IRQ to arm. */
-#define WC_HSE_MU_RX_PRE_ARM(mu, ch, mask)  ((void)0)
-
 static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
                                 uint32_t muBase)
 {
@@ -284,18 +309,11 @@ static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
     }
     return WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
 }
-
-/* Polling mode: MU interrupts stay masked, nothing to arm or clear. */
-#define WC_HSE_MU_RX_INIT()                 ((void)0)
-#define WC_HSE_MU_RX_DEINIT()               ((void)0)
 #endif /* !WC_HSE_DISABLE_IRQ */
 
 /* =============================================================================
  *  MU Timeout Quarantine & Descriptor Preparation
  * ===========================================================================*/
-
-static wc_HSE_AbandonedSlot_t
-    s_abandoned[WC_HSE_NUM_MU_INSTANCES][WC_HSE_MU_NUM_CHANNELS];
 
 int wc_HSE_ValidateChannelAcquire(uint8_t muInstance, int8_t requestedCh,
                                   const int8_t* outChannel, int8_t outScan[2])
@@ -304,16 +322,16 @@ int wc_HSE_ValidateChannelAcquire(uint8_t muInstance, int8_t requestedCh,
         return BAD_FUNC_ARG;
     }
     if (requestedCh == WC_HSE_CHANNEL_ANY) {
-        outScan[0] = (int8_t)WC_HSE_AUTO_SCAN_FIRST;
-        outScan[1] = (int8_t)(WC_HSE_AUTO_SCAN_LAST + 1);
+        outScan[WC_HSE_SCAN_START] = (int8_t)WC_HSE_AUTO_SCAN_FIRST;
+        outScan[WC_HSE_SCAN_END]   = (int8_t)(WC_HSE_AUTO_SCAN_LAST + 1);
     }
     else {
         if ((uint8_t)requestedCh >= WC_HSE_MU_NUM_CHANNELS ||
             !WC_HSE_IS_CHANNEL_ALLOWED(requestedCh)) {
             return BAD_FUNC_ARG;
         }
-        outScan[0] = requestedCh;
-        outScan[1] = (int8_t)(requestedCh + 1);
+        outScan[WC_HSE_SCAN_START] = requestedCh;
+        outScan[WC_HSE_SCAN_END]   = (int8_t)(requestedCh + 1);
     }
     if (s_hseInitialized == 0U) {
         return WC_HW_E;
@@ -446,9 +464,9 @@ uint8_t wc_MU_IsChannelClean(uint8_t muInstance, int8_t channel)
     return 1;
 }
 
-static void wc_MU_SetInterruptMask(uint8_t muInstance,
-                                   wc_MU_InterruptType_t type,
-                                   uint32_t mask, int enable)
+void wc_MU_SetInterruptMask(uint8_t muInstance,
+                            wc_MU_InterruptType_t type,
+                            uint32_t mask, int enable)
 {
     uint32_t muBase;
     uint32_t offset;
@@ -456,10 +474,17 @@ static void wc_MU_SetInterruptMask(uint8_t muInstance,
     uint32_t primask;
 
     switch (type) {
-        case WC_MU_INT_ACK_REQUEST: offset = WC_MU_TCR_OFFSET;  break;
-        case WC_MU_INT_RESPONSE:    offset = WC_MU_RCR_OFFSET;  break;
-        case WC_MU_INT_SYS_EVENT:   offset = WC_MU_GIER_OFFSET; break;
-        default:                    return;
+        case WC_MU_INT_ACK_REQUEST:
+            offset = WC_MU_TCR_OFFSET;
+            break;
+        case WC_MU_INT_RESPONSE:
+            offset = WC_MU_RCR_OFFSET;
+            break;
+        case WC_MU_INT_SYS_EVENT:
+            offset = WC_MU_GIER_OFFSET;
+            break;
+        default:
+            return;
     }
     muBase = wc_MU_GetBaseAddr(muInstance);
     if (muBase == 0U) {
@@ -479,22 +504,6 @@ static void wc_MU_SetInterruptMask(uint8_t muInstance,
     }
     WC_MU_REG_WRITE32(muBase + offset, reg);
     WC_HSE_IRQ_RESTORE(primask);
-    return;
-}
-
-void wc_MU_EnableInterrupts(uint8_t muInstance,
-                            wc_MU_InterruptType_t type,
-                            uint32_t mask)
-{
-    wc_MU_SetInterruptMask(muInstance, type, mask, 1);
-    return;
-}
-
-void wc_MU_DisableInterrupts(uint8_t muInstance,
-                             wc_MU_InterruptType_t type,
-                             uint32_t mask)
-{
-    wc_MU_SetInterruptMask(muInstance, type, mask, 0);
     return;
 }
 
@@ -769,10 +778,6 @@ static int wc_HSE_WaitDflashIfNeeded(const wc_hseSrvDescriptor_t *pDescriptor)
     }
     return 0;
 }
-#define WC_HSE_WAIT_DFLASH_IF_NEEDED(pDesc)  wc_HSE_WaitDflashIfNeeded(pDesc)
-#else
-/* Data-flash busy wait disabled: nothing to poll before MU TX. */
-#define WC_HSE_WAIT_DFLASH_IF_NEEDED(pDesc)  0
 #endif /* !WC_HSE_NO_DFLASH_WAIT */
 
 int wc_HSE_SendServiceRequest(uint8_t muInstance,
@@ -943,7 +948,7 @@ static void wc_HSE_DisableAllMuInterrupts(void)
         for (t = (int)WC_MU_INT_ACK_REQUEST;
              t <= (int)WC_MU_INT_SYS_EVENT; t++) {
             wc_MU_SetInterruptMask(mu, (wc_MU_InterruptType_t)t,
-                                   0xFFFFFFFFUL, 0);
+                                   WC_MU_INT_MASK_ALL, WC_MU_INT_DISABLE);
         }
     }
     return;

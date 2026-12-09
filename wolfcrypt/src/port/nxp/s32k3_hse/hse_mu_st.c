@@ -30,6 +30,9 @@
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_port.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 
+static volatile uint8_t s_stStreamClaim[WC_HSE_NUM_MU_INSTANCES]
+                                       [WC_HSE_STREAMS_PER_MU];
+
 /* Sweep all completed quarantined channels. When lockHeld == 0 (unregister),
  * acquires wolfSSL_CryptHwMutex once around the sweep; when lockHeld != 0
  * (wc_HSE_DeInit), caller already holds wolfSSL_CryptHwMutex. */
@@ -45,7 +48,8 @@ void wc_HSE_ReclaimAll(int lockHeld)
         for (ch = 0; ch < WC_HSE_MU_NUM_CHANNELS; ch++) {
             wc_HSE_AbandonedSlot_t reclaimed;
             reclaimed.active = 0U;
-            (void)wc_HSE_TryReclaimAbandoned(mu, ch, &reclaimed, 0);
+            (void)wc_HSE_TryReclaimAbandoned(mu, ch, &reclaimed,
+                                             WC_HSE_RECLAIM_ONLY);
             wc_HSE_FreeReclaimed(&reclaimed);
         }
     }
@@ -73,10 +77,11 @@ int wc_MU_AcquireChannel(uint8_t muInstance, int8_t requestedCh,
         return ret;
     }
     while (1) {
-        for (ch = scan[0]; ch < scan[1]; ch++) {
+        for (ch = scan[WC_HSE_SCAN_START]; ch < scan[WC_HSE_SCAN_END]; ch++) {
             wc_HSE_AbandonedSlot_t reclaimed;
             reclaimed.active = 0U;
-            if (wc_HSE_TryReclaimAbandoned(muInstance, ch, &reclaimed, 1)) {
+            if (wc_HSE_TryReclaimAbandoned(muInstance, ch, &reclaimed,
+                                           WC_HSE_RECLAIM_CHECK_CLEAN)) {
                 wc_HSE_FreeReclaimed(&reclaimed);
                 *outChannel = ch;
                 return 0;
@@ -101,9 +106,6 @@ void wc_MU_ReleaseChannel(uint8_t muInstance, int8_t channel)
     wolfSSL_CryptHwMutexUnLock();
     return;
 }
-
-static volatile uint8_t s_stStreamClaim[WC_HSE_NUM_MU_INSTANCES]
-                                       [WC_HSE_STREAMS_PER_MU];
 
 int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
 {
