@@ -554,7 +554,6 @@ unsigned int wc_HSE_Init(void)
     }
     else if (WC_HSE_WAIT_STATUS_BIT(0, WC_HSE_STATUS_INIT_OK,
                                     WC_HSE_INIT_TIMEOUT) == 0) {
-        WC_HSE_ZERO_SHARED_DESCRIPTORS();
         if (WC_HSE_INIT_MU_MUTEXES() == 0) {
             wc_HSE_DisableAllMuInterrupts();
             WC_HSE_MU_RX_INIT();
@@ -991,7 +990,6 @@ static uint32_t wc_HSE_GetAttr(uint16_t attrId, void* outBuf, uint32_t outLen)
     if (attrBuf == NULL) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
-    wc_ForceZero(attrBuf, outLen);
 
     if (wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
                              &channel) == 0) {

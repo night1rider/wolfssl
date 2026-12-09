@@ -39,20 +39,34 @@
 
 #define WC_HSE_ALIGN_UP(sz) \
     (((sz) + (WC_HSE_CACHE_LINE_BYTES - 1U)) & ~(WC_HSE_CACHE_LINE_BYTES - 1U))
+#define WC_HSE_ADD_OVERFLOW_U32(a, b)   ((b) > (UINT32_MAX - (a)))
+#define WC_HSE_SEG_HAS_INPUT(src, sz)   (((src) != NULL) && ((sz) > 0U))
+#define WC_HSE_IS_VALID_MU_CH(mu, ch, minCh) \
+    (((mu) < WC_HSE_NUM_MU_INSTANCES) && \
+     ((ch) >= (minCh)) && ((ch) < WC_HSE_MU_NUM_CHANNELS))
 
 #ifdef WC_HSE_STRICT_CACHE_ALIGN
 #define WC_HSE_DMA_CLEAN_SZ(sz)  WC_HSE_ALIGN_UP(sz)
 #define WC_HSE_DMA_RAW_PTR(ptr)  (*((void**)((uintptr_t)(ptr) - sizeof(void*))))
+#define WC_HSE_DMA_ALLOC_MAX \
+    (UINT32_MAX - (WC_HSE_CACHE_LINE_BYTES * 2U) - (uint32_t)sizeof(void*))
+#define WC_HSE_ALIGN_UP_PTR(p) \
+    (((uintptr_t)(p) + (uintptr_t)(WC_HSE_CACHE_LINE_BYTES - 1U)) & \
+     ~(uintptr_t)(WC_HSE_CACHE_LINE_BYTES - 1U))
 #else
 #define WC_HSE_DMA_CLEAN_SZ(sz)  (sz)
-#define WC_HSE_DMA_RAW_PTR(ptr)  (ptr)
 #endif
 
 #ifdef WC_HSE_ZERO_COPY_ENABLED
 #define WC_HSE_DMA_LIMIT \
-    ((uint32_t)WC_HSE_DMA_REACHABLE_END - (uint32_t)WC_HSE_DMA_REACHABLE_BASE)
-#define WC_HSE_IS_CACHE_ALIGNED(addr, len) \
-    ((((addr) | (len)) & (WC_HSE_CACHE_LINE_BYTES - 1U)) == 0U)
+    ((uintptr_t)((uint32_t)WC_HSE_DMA_REACHABLE_END - \
+                 (uint32_t)WC_HSE_DMA_REACHABLE_BASE))
+#define WC_HSE_IN_DMA_RANGE(off, len) \
+    (((off) <= WC_HSE_DMA_LIMIT) && \
+     ((uintptr_t)(len) <= (WC_HSE_DMA_LIMIT - (off))))
+#define WC_HSE_IS_CACHE_ALIGNED(ptr, len) \
+    ((((uintptr_t)(ptr) | (uintptr_t)(len)) & \
+      (WC_HSE_CACHE_LINE_BYTES - 1U)) == 0U)
 #endif
 
 #ifdef WC_HSE_NO_ALLOC
@@ -72,6 +86,8 @@ static uint8_t s_staticBounce[WC_HSE_NUM_MU_INSTANCES]
 #define WC_HSE_DESC_CH_BASE     1
 #endif
 #define WC_HSE_DESC_SLOTS       (WC_HSE_MU_NUM_CHANNELS - WC_HSE_DESC_CH_BASE)
+#define WC_HSE_SHARED_DESC(mu, ch) \
+    (&wc_hse_desc[(mu)][(ch) - WC_HSE_DESC_CH_BASE].desc)
 
 typedef union {
     wc_hseSrvDescriptor_t desc;
@@ -90,41 +106,43 @@ static wc_hseDescSlot_t
 #ifdef WC_HSE_STRICT_CACHE_ALIGN
 /* Allocate a cache-line aligned and padded buffer from XMALLOC so DCIMVAC
  * never touches allocator headers or neighboring heap objects; raw pointer is
- * stored immediately below alignedAddr in the preceding cache line. */
+ * stored immediately below alignedPtr in the preceding cache line. */
 void* wc_HSE_DmaAlloc(uint32_t size, void* heap, uint32_t* outPaddedSize)
 {
-    const uint32_t align = WC_HSE_CACHE_LINE_BYTES;
-    uint32_t  paddedSize;
-    uint32_t  allocSize;
-    uint8_t*  raw;
-    uintptr_t alignedAddr;
-    void**    rawSlot;
+    uint32_t paddedSize;
+    uint32_t allocSize;
+    uint8_t* raw;
+    void*    alignedPtr;
 
-    if (size > (UINT32_MAX - (align * 2U) - (uint32_t)sizeof(void*))) {
+    if (size > WC_HSE_DMA_ALLOC_MAX) {
         return NULL;
     }
 
     paddedSize = WC_HSE_ALIGN_UP(size);
-    allocSize  = paddedSize + align + (uint32_t)sizeof(void*);
+    allocSize  = paddedSize + WC_HSE_CACHE_LINE_BYTES + (uint32_t)sizeof(void*);
     raw = (uint8_t*)XMALLOC(allocSize, heap, DYNAMIC_TYPE_TMP_BUFFER);
     if (raw == NULL) {
         return NULL;
     }
 
-    alignedAddr = ((uintptr_t)raw + sizeof(void*) + (uintptr_t)(align - 1U)) &
-                  ~(uintptr_t)(align - 1U);
-    rawSlot = (void**)(alignedAddr - sizeof(void*));
-    *rawSlot = (void*)raw;
+    XMEMSET(raw, 0, allocSize);
+    alignedPtr = (void*)WC_HSE_ALIGN_UP_PTR(raw + sizeof(void*));
+    WC_HSE_DMA_RAW_PTR(alignedPtr) = (void*)raw;
 
-    *outPaddedSize = paddedSize;
-    return (void*)alignedAddr;
+    if (outPaddedSize != NULL) {
+        *outPaddedSize = paddedSize;
+    }
+    return alignedPtr;
 }
 #else /* !WC_HSE_STRICT_CACHE_ALIGN */
 void* wc_HSE_DmaAlloc(uint32_t size, void* heap, uint32_t* outPaddedSize)
 {
     void* ptr = XMALLOC(size, heap, DYNAMIC_TYPE_TMP_BUFFER);
     if (ptr != NULL) {
-        *outPaddedSize = size;
+        XMEMSET(ptr, 0, size);
+        if (outPaddedSize != NULL) {
+            *outPaddedSize = size;
+        }
     }
     return ptr;
 }
@@ -136,10 +154,11 @@ void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize, void* heap)
         return;
     }
     if (origSize > 0U) {
-        wc_ForceZero(alignedPtr, origSize);
+        uint32_t cleanSize = WC_HSE_DMA_CLEAN_SZ(origSize);
+        wc_ForceZero(alignedPtr, cleanSize);
         /* Flush wiped lines back to SRAM so HSE-written seed/RNG bytes do not
          * linger in physical memory after release/XFREE. */
-        WC_HSE_CACHE_CLEAN(alignedPtr, WC_HSE_DMA_CLEAN_SZ(origSize));
+        WC_HSE_CACHE_CLEAN(alignedPtr, cleanSize);
     }
 #ifdef WC_HSE_NO_ALLOC
     if ((uintptr_t)alignedPtr - (uintptr_t)s_staticBounce <
@@ -147,7 +166,15 @@ void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize, void* heap)
         return;
     }
 #endif
-    XFREE(WC_HSE_DMA_RAW_PTR(alignedPtr), heap, DYNAMIC_TYPE_TMP_BUFFER);
+#ifdef WC_HSE_STRICT_CACHE_ALIGN
+    {
+        void* raw = WC_HSE_DMA_RAW_PTR(alignedPtr);
+        wc_ForceZero(raw, (uint32_t)((uintptr_t)alignedPtr - (uintptr_t)raw));
+        XFREE(raw, heap, DYNAMIC_TYPE_TMP_BUFFER);
+    }
+#else
+    XFREE(alignedPtr, heap, DYNAMIC_TYPE_TMP_BUFFER);
+#endif
     return;
 }
 
@@ -158,15 +185,14 @@ void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize, void* heap)
 #ifdef WC_HSE_ZERO_COPY_ENABLED
 int wc_HSE_CanDma(const void *p, uint32_t len)
 {
-    uint32_t a   = (uint32_t)(uintptr_t)p;
-    uint32_t off = a - (uint32_t)WC_HSE_DMA_REACHABLE_BASE;
+    uintptr_t off = (uintptr_t)p -
+                    (uintptr_t)(uint32_t)WC_HSE_DMA_REACHABLE_BASE;
 
-    if ((uintptr_t)p != (uintptr_t)a || off > WC_HSE_DMA_LIMIT ||
-        len > (WC_HSE_DMA_LIMIT - off)) {
+    if (!WC_HSE_IN_DMA_RANGE(off, len)) {
         return 0;
     }
 #ifdef WC_HSE_STRICT_CACHE_ALIGN
-    if (!WC_HSE_IS_CACHE_ALIGNED(a, len)) {
+    if (!WC_HSE_IS_CACHE_ALIGNED(p, len)) {
         return 0;
     }
 #endif
@@ -186,14 +212,15 @@ uint32_t wc_HSE_BufferSetup_ex(uint32_t numSegments,
     uint32_t i;
     uint8_t* p;
 
+    /* Sum segment lengths while guarding against 32-bit wraparound. */
     for (i = 0; i < numSegments; i++) {
-        if (segmentSizes[i] > UINT32_MAX - totalSize) {
+        if (WC_HSE_ADD_OVERFLOW_U32(totalSize, segmentSizes[i])) {
             return WC_HSE_SRV_RSP_INVALID_PARAM;
         }
         totalSize += segmentSizes[i];
     }
 
-    if (totalSize == 0) {
+    if (totalSize == 0U) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
@@ -203,9 +230,10 @@ uint32_t wc_HSE_BufferSetup_ex(uint32_t numSegments,
     }
     *hseBuf = p;
 
+    /* Slice the DMA buffer into per-segment pointers and copy input data. */
     for (i = 0; i < numSegments; i++) {
         segmentPtrs[i] = p;
-        if (segmentSources[i] != NULL && segmentSizes[i] > 0) {
+        if (WC_HSE_SEG_HAS_INPUT(segmentSources[i], segmentSizes[i])) {
             XMEMCPY(p, segmentSources[i], segmentSizes[i]);
         }
         p += segmentSizes[i];
@@ -225,20 +253,19 @@ uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
                               uint32_t size, void* heap,
                               uint32_t* outCleanSize)
 {
-    uint8_t* bounce;
-
     (void)size;
     (void)heap;
 #ifndef WC_HSE_ENABLE_SHARED_MEM
-    if (muInstance >= WC_HSE_NUM_MU_INSTANCES ||
-        channel < 0 || channel >= WC_HSE_MU_NUM_CHANNELS) {
+    if (!WC_HSE_IS_VALID_MU_CH(muInstance, channel, 0)) {
         return NULL;
     }
 #endif
-    bounce = s_staticBounce[muInstance][channel];
+    /* Zero slot on acquire to match heap DMA buffer behavior across builds. */
+    XMEMSET(s_staticBounce[muInstance][channel], 0, WC_HSE_STATIC_BOUNCE_SIZE);
     *outCleanSize = WC_HSE_STATIC_BOUNCE_SIZE;
-    WC_HSE_CACHE_CLEAN(bounce, WC_HSE_STATIC_BOUNCE_SIZE);
-    return bounce;
+    WC_HSE_CACHE_CLEAN(s_staticBounce[muInstance][channel],
+                       WC_HSE_STATIC_BOUNCE_SIZE);
+    return s_staticBounce[muInstance][channel];
 }
 #else /* !WC_HSE_NO_ALLOC (heap bounce buffers) */
 uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
@@ -262,12 +289,6 @@ uint8_t* wc_HSE_BounceAcquire(uint8_t muInstance, int8_t channel,
  * ===========================================================================*/
 
 #ifdef WC_HSE_ENABLE_SHARED_MEM
-void wc_HSE_ZeroSharedDescriptors(void)
-{
-    wc_ForceZero((void*)wc_hse_desc, sizeof(wc_hse_desc));
-    return;
-}
-
 volatile wc_hseSrvDescriptor_t*
     wc_HSE_AllocDescriptor(uint32_t serviceId, uint8_t muInstance,
                            int8_t channel, void* heap)
@@ -275,14 +296,13 @@ volatile wc_hseSrvDescriptor_t*
     volatile wc_hseSrvDescriptor_t *srvDesc;
 
     (void)heap;
-    if (muInstance >= WC_HSE_NUM_MU_INSTANCES ||
-        channel < WC_HSE_DESC_CH_BASE || channel >= WC_HSE_MU_NUM_CHANNELS) {
+    if (!WC_HSE_IS_VALID_MU_CH(muInstance, channel, WC_HSE_DESC_CH_BASE)) {
         WOLFSSL_HSE_DEBUG_PRINTF("HSE: no shared-memory descriptor for MU %u"
                                  " channel %d\n", (unsigned)muInstance,
                                  (int)channel);
         return NULL;
     }
-    srvDesc = &wc_hse_desc[muInstance][channel - WC_HSE_DESC_CH_BASE].desc;
+    srvDesc = WC_HSE_SHARED_DESC(muInstance, channel);
     XMEMSET((void*)srvDesc, 0, sizeof(wc_hseSrvDescriptor_t));
     srvDesc->srvId = serviceId;
     return srvDesc;
@@ -303,17 +323,14 @@ volatile wc_hseSrvDescriptor_t*
                            int8_t channel, void* heap)
 {
     volatile wc_hseSrvDescriptor_t *srvDesc;
-    uint32_t descPadded;
 
     (void)muInstance;
     (void)channel;
     srvDesc = (volatile wc_hseSrvDescriptor_t*)wc_HSE_DmaAlloc(
-        (uint32_t)sizeof(wc_hseSrvDescriptor_t), heap, &descPadded);
-    (void)descPadded;
+        (uint32_t)sizeof(wc_hseSrvDescriptor_t), heap, NULL);
     if (srvDesc == NULL) {
         return NULL;
     }
-    XMEMSET((void*)srvDesc, 0, sizeof(wc_hseSrvDescriptor_t));
     srvDesc->srvId = serviceId;
     return srvDesc;
 }

@@ -79,14 +79,6 @@ WC_HSE_LOCAL void* wc_HSE_DmaAlloc(uint32_t size, void* heap,
 WC_HSE_LOCAL void wc_HSE_DmaFree(void* alignedPtr, uint32_t origSize,
                                  void* heap);
 
-#ifdef WC_HSE_ENABLE_SHARED_MEM
-WC_HSE_LOCAL void wc_HSE_ZeroSharedDescriptors(void);
-#define WC_HSE_ZERO_SHARED_DESCRIPTORS()  wc_HSE_ZeroSharedDescriptors()
-#else
-/* Heap descriptor mode: no static shared-memory descriptor table to zero. */
-#define WC_HSE_ZERO_SHARED_DESCRIPTORS()  ((void)0)
-#endif
-
 #if defined(WC_HSE_ENABLE_SHARED_MEM) && !defined(WC_HSE_ADMIN_CHANNEL)
 /* Shared-mem without admin descriptor: reject channel 0. */
 #define WC_HSE_IS_CHANNEL_ALLOWED(ch)  ((ch) != 0)
