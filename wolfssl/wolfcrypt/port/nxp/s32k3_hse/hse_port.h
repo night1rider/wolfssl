@@ -664,8 +664,12 @@ WC_HSE_API void wc_HSE_ReleaseStream(uint8_t muInstance, int8_t streamId);
 
 /* Non-blocking MU status queries. Return 1 if true, 0 if false or invalid
  * muInstance/channel. */
-WC_HSE_API uint8_t wc_MU_IsTransmitReady(uint8_t muInstance, int8_t channel);
-WC_HSE_API uint8_t wc_MU_IsReceiveReady(uint8_t muInstance, int8_t channel);
+WC_HSE_API uint8_t wc_MU_ReadChannelBit(uint8_t muInstance, int8_t channel,
+                                        uint32_t regOffset);
+#define wc_MU_IsTransmitReady(mu, ch) \
+    wc_MU_ReadChannelBit((mu), (ch), WC_MU_TSR_OFFSET)
+#define wc_MU_IsReceiveReady(mu, ch) \
+    wc_MU_ReadChannelBit((mu), (ch), WC_MU_RSR_OFFSET)
 WC_HSE_API uint8_t wc_MU_IsChannelClean(uint8_t muInstance, int8_t channel);
 
 /* Enable (enable != 0) or disable (enable == 0) MU interrupt bits (no-op on

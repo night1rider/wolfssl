@@ -137,8 +137,6 @@ static WC_INLINE void wc_HSE_MuRxPreArm(uint8_t muInstance, int8_t channel,
 static void     wc_HSE_MuRxInit(void);
 static void     wc_HSE_MuRxDeInit(void);
 #endif
-static uint8_t  wc_MU_ReadChannelBit(uint8_t muInstance, int8_t channel,
-                                     uint32_t regOffset);
 static int      wc_MU_WaitTxReady(uint32_t muBase, uint32_t chMask);
 static int      wc_HSE_SrvUsesRng(uint32_t srvId);
 static int      wc_HSE_RNG_retry(uint8_t muInstance, uint32_t response,
@@ -308,14 +306,16 @@ volatile wc_hseSrvDescriptor_t*
     return wc_HSE_AllocDescriptor(serviceId, muInstance, channel, heap);
 }
 
-uint8_t wc_MU_IsTransmitReady(uint8_t muInstance, int8_t channel)
+uint8_t wc_MU_ReadChannelBit(uint8_t muInstance, int8_t channel,
+                             uint32_t regOffset)
 {
-    return wc_MU_ReadChannelBit(muInstance, channel, WC_MU_TSR_OFFSET);
-}
+    uint32_t muBase = wc_MU_GetChannelBase(muInstance, channel);
 
-uint8_t wc_MU_IsReceiveReady(uint8_t muInstance, int8_t channel)
-{
-    return wc_MU_ReadChannelBit(muInstance, channel, WC_MU_RSR_OFFSET);
+    if (muBase == 0U) {
+        return 0U;
+    }
+    return (uint8_t)((WC_MU_REG_READ32(muBase + regOffset) >>
+                      (uint32_t)channel) & 1UL);
 }
 
 uint8_t wc_MU_IsChannelClean(uint8_t muInstance, int8_t channel)
@@ -716,18 +716,6 @@ static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
     return WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
 }
 #endif /* !WC_HSE_DISABLE_IRQ */
-
-static uint8_t wc_MU_ReadChannelBit(uint8_t muInstance, int8_t channel,
-                                    uint32_t regOffset)
-{
-    uint32_t muBase = wc_MU_GetChannelBase(muInstance, channel);
-
-    if (muBase == 0U) {
-        return 0U;
-    }
-    return (uint8_t)((WC_MU_REG_READ32(muBase + regOffset) >>
-                      (uint32_t)channel) & 1UL);
-}
 
 /* Wait for both TX register empty (TSR) and channel not busy (FSR) before
  * submitting, which is required when reusing a channel across multi-chunk
