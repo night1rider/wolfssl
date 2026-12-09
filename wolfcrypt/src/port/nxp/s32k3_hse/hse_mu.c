@@ -55,7 +55,15 @@
     (((WC_MU_REG_READ32((base) + WC_MU_TSR_OFFSET) & (mask)) != 0UL) && \
      ((WC_MU_REG_READ32((base) + WC_MU_FSR_OFFSET) & (mask)) == 0UL))
 
-#define WC_MU_INT_MASK_ALL  0xFFFFFFFFUL
+#define WC_MU_INT_MASK_ALL   0xFFFFFFFFUL
+#define WC_MU_INT_TYPE_COUNT 3U
+
+/* Indexed by wc_MU_InterruptType_t (ACK_REQUEST=0, RESPONSE=1, SYS_EVENT=2). */
+static const uint16_t s_muIntRegOffset[WC_MU_INT_TYPE_COUNT] = {
+    WC_MU_TCR_OFFSET,
+    WC_MU_RCR_OFFSET,
+    WC_MU_GIER_OFFSET
+};
 
 #ifndef WC_HSE_DISABLE_IRQ
 /* Per-(mu, ch) IRQ completion flag (1=ready, 0=idle). Only this core's task
@@ -469,22 +477,11 @@ void wc_MU_SetInterruptMask(uint8_t muInstance,
                             uint32_t mask, int enable)
 {
     uint32_t muBase;
-    uint32_t offset;
-    uint32_t reg;
+    uint32_t regAddr;
     uint32_t primask;
 
-    switch (type) {
-        case WC_MU_INT_ACK_REQUEST:
-            offset = WC_MU_TCR_OFFSET;
-            break;
-        case WC_MU_INT_RESPONSE:
-            offset = WC_MU_RCR_OFFSET;
-            break;
-        case WC_MU_INT_SYS_EVENT:
-            offset = WC_MU_GIER_OFFSET;
-            break;
-        default:
-            return;
+    if ((unsigned int)type >= WC_MU_INT_TYPE_COUNT) {
+        return;
     }
     muBase = wc_MU_GetBaseAddr(muInstance);
     if (muBase == 0U) {
@@ -494,15 +491,14 @@ void wc_MU_SetInterruptMask(uint8_t muInstance,
         mask &= WC_MU_CHANNEL_MASK;
     }
 
+    regAddr = muBase + (uint32_t)s_muIntRegOffset[type];
     WC_HSE_IRQ_SAVE_DISABLE(primask);
-    reg = WC_MU_REG_READ32(muBase + offset);
     if (enable) {
-        reg |= mask;
+        WC_MU_REG_WRITE32(regAddr, WC_MU_REG_READ32(regAddr) | mask);
     }
     else {
-        reg &= ~mask;
+        WC_MU_REG_WRITE32(regAddr, WC_MU_REG_READ32(regAddr) & ~mask);
     }
-    WC_MU_REG_WRITE32(muBase + offset, reg);
     WC_HSE_IRQ_RESTORE(primask);
     return;
 }
