@@ -173,10 +173,10 @@
  *   #define WC_HSE_DMA_REACHABLE_END   <one past last HSE-reachable address>
  *
  * When both are defined, WC_HSE_ZERO_COPY_ENABLED enables wc_HSE_CanDma() and
- * the *_native[_ex] HAL entry points, which validate that caller buffers lie
- * fully inside [BASE, END) (and are 32B-aligned when cache management is on).
- * RNG/SEED still DMA into port-owned quarantined bounce buffers so a timeout
- * cannot leave late HSE DMA targeting freed or out-of-scope caller memory.
+ * true zero-copy DMA via *_native[_ex] (and auto-dispatch from the standard
+ * HAL / CryptoCB paths) whenever caller buffers lie inside [BASE, END) (and
+ * are 32B-aligned in MT builds when cache management is on). Callers must keep
+ * DMA-eligible buffers live until the call completes (or drains on timeout).
  */
 #if defined(WC_HSE_DMA_REACHABLE_BASE) && defined(WC_HSE_DMA_REACHABLE_END)
     #undef  WC_HSE_ZERO_COPY_ENABLED

@@ -19,13 +19,14 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1335, USA
  */
 
-/* S32K3 utility layer: UART printf, RTC benchmark timing, and HSE context
- * convenience wrappers. */
+/* S32K3 utility layer: UART printf, RTC benchmark timing, and HSE context /
+ * key-ID management helpers. */
 
 #include <wolfssl/wolfcrypt/libwolfssl_sources.h>
 
 #if defined(WOLFSSL_S32) && defined(WOLFSSL_S32K3)
 
+#include <wolfssl/wolfcrypt/memory.h>
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_port.h>
 
 #ifdef WOLFSSL_S32K3_PRINTF
@@ -65,6 +66,29 @@ void wc_s32k3_printf_init(void)
             s_wc_s32k3_print_mtx_inited = 1;
         }
     }
+    return;
+}
+
+static int wc_s32k3_uart_send(const uint8_t* buf, uint32_t len)
+{
+#if defined(WOLFSSL_S32K3_PRINTF_LPUART_IP)
+    Lpuart_Uart_Ip_StatusType status;
+
+    status = Lpuart_Uart_Ip_SyncSend(WC_PRINTF_UART_CHANNEL, buf,
+                                     (uint32)len, 0xFFFFFFFFUL);
+    if (LPUART_UART_IP_STATUS_SUCCESS != status) {
+        return -1;
+    }
+#else
+    Std_ReturnType status;
+
+    status = Uart_SyncSend(WC_PRINTF_UART_CHANNEL, buf, (uint32)len,
+                           0xFFFFFFFFUL);
+    if (E_OK != status) {
+        return -1;
+    }
+#endif
+    return 0;
 }
 
 int wc_s32k3_printf(const char *fmt, ...)
@@ -72,11 +96,7 @@ int wc_s32k3_printf(const char *fmt, ...)
     char buffer[256];
     va_list args;
     int ret;
-#if defined(WOLFSSL_S32K3_PRINTF_LPUART_IP)
-    Lpuart_Uart_Ip_StatusType uart_status;
-#else
-    Std_ReturnType uart_status;
-#endif
+    int sendRet;
 
     if (fmt == NULL) {
         return -1;
@@ -116,30 +136,16 @@ int wc_s32k3_printf(const char *fmt, ...)
             locked = 1;
         }
 
-#if defined(WOLFSSL_S32K3_PRINTF_LPUART_IP)
-        uart_status = Lpuart_Uart_Ip_SyncSend(WC_PRINTF_UART_CHANNEL,
-                                              (const uint8_t*)buffer,
-                                              (uint32)ret, 0xFFFFFFFFUL);
-#else
-        uart_status = Uart_SyncSend(WC_PRINTF_UART_CHANNEL,
-                                    (const uint8_t*)buffer, (uint32)ret,
-                                    0xFFFFFFFFUL);
-#endif
+        sendRet = wc_s32k3_uart_send((const uint8_t*)buffer, (uint32_t)ret);
 
         if (locked) {
             wc_UnLockMutex(&s_wc_s32k3_print_mtx);
         }
     }
 
-#if defined(WOLFSSL_S32K3_PRINTF_LPUART_IP)
-    if (LPUART_UART_IP_STATUS_SUCCESS != uart_status) {
+    if (sendRet != 0) {
         return -1;
     }
-#else
-    if (E_OK != uart_status) {
-        return -1;
-    }
-#endif
 
     return ret;
 }
@@ -199,8 +205,86 @@ double current_time(int reset)
 #endif /* WOLFSSL_S32K3_RTC */
 
 /* =============================================================================
- *  HSE Context Management Convenience Wrappers
+ *  HSE Context & Key-ID Flag Management
  * ===========================================================================*/
+
+int wc_hse_context_init_ext(wc_HSE_Context_t** hseCtx, uint32_t hseKeySlot,
+                            uint32_t hseKeyGroup, uint32_t hseKeyCatalog,
+                            void* heap)
+{
+    if (hseCtx == NULL) {
+        return BAD_FUNC_ARG;
+    }
+
+    *hseCtx = (wc_HSE_Context_t*)XMALLOC(sizeof(wc_HSE_Context_t), heap,
+                                         DYNAMIC_TYPE_TMP_BUFFER);
+    if (*hseCtx == NULL) {
+        return MEMORY_E;
+    }
+
+    XMEMSET(*hseCtx, 0, sizeof(wc_HSE_Context_t));
+
+    (*hseCtx)->hseKeySlot    = hseKeySlot;
+    (*hseCtx)->hseKeyGroup   = hseKeyGroup;
+    (*hseCtx)->hseKeyCatalog = hseKeyCatalog;
+
+    return 0;
+}
+
+int wc_hse_context_free_ext(wc_HSE_Context_t* hseCtx, void* heap)
+{
+    if (hseCtx == NULL) {
+        return 0;
+    }
+
+    if (hseCtx->hseInternalContext != NULL) {
+        if (hseCtx->hseInternalContextSize > 0U) {
+            wc_ForceZero(hseCtx->hseInternalContext,
+                         hseCtx->hseInternalContextSize);
+        }
+        XFREE(hseCtx->hseInternalContext, heap, DYNAMIC_TYPE_TMP_BUFFER);
+        hseCtx->hseInternalContext = NULL;
+        hseCtx->hseInternalContextSize = 0U;
+    }
+    wc_ForceZero(hseCtx, sizeof(wc_HSE_Context_t));
+    XFREE(hseCtx, heap, DYNAMIC_TYPE_TMP_BUFFER);
+
+    return 0;
+}
+
+int wc_hse_context_set_stream_wait(wc_HSE_Context_t* hseCtx, int waitForStream)
+{
+    if (hseCtx == NULL) {
+        return BAD_FUNC_ARG;
+    }
+
+    if (waitForStream) {
+        hseCtx->hseStreamWait = 1;
+    }
+    else {
+        hseCtx->hseStreamWait = 0;
+    }
+    return 0;
+}
+
+int wc_HSE_IdSetFlags(byte* id, word16 flags)
+{
+    if (id == NULL) {
+        return BAD_FUNC_ARG;
+    }
+    id[WC_HSE_ID_FLAGS_LO] = (byte)(flags & 0xFFU);
+    id[WC_HSE_ID_FLAGS_HI] = (byte)((flags >> 8) & 0xFFU);
+    return 0;
+}
+
+word16 wc_HSE_IdGetFlags(const byte* id)
+{
+    if (id == NULL) {
+        return 0;
+    }
+    return (word16)((word16)id[WC_HSE_ID_FLAGS_LO] |
+                    ((word16)id[WC_HSE_ID_FLAGS_HI] << 8));
+}
 
 int wc_hse_context_init(wc_HSE_Context_t** hseCtx, uint32_t hseKeySlot,
                         uint32_t hseKeyGroup, uint32_t hseKeyCatalog)
@@ -211,9 +295,6 @@ int wc_hse_context_init(wc_HSE_Context_t** hseCtx, uint32_t hseKeySlot,
 
 int wc_hse_context_free(wc_HSE_Context_t* hseCtx)
 {
-    if (hseCtx == NULL) {
-        return 0;
-    }
     return wc_hse_context_free_ext(hseCtx, NULL);
 }
 

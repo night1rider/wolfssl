@@ -30,164 +30,170 @@
 #include <wolfssl/wolfcrypt/port/nxp/s32k3_hse/s32k3_hse_internal.h>
 #include <wolfssl/wolfcrypt/memory.h>
 
-#ifdef WC_HSE_USE_RTD_CACHE_IP
-    #include <Cache_Ip.h>
-#endif
-
 /* =============================================================================
  *  Low-Level HSE RNG HAL Services
  * ===========================================================================*/
 
-#ifndef WC_HSE_NO_ALLOC
-uint32_t wc_HSE_GetRandomNumbers_alloc_ex(uint8_t muInstance,
-                                          int8_t requestedCh,
-                                          uint8_t *pOutput, uint32_t numBytes,
-                                          uint8_t rngClass, void* heap)
+/* Acquire a channel on WC_HSE_MU_DEFAULT, run fn, release (requires HSE
+ * initialized via wolfCrypt_Init() or wc_HSE_Init()). Placed here (cross-TU
+ * from hse_rng_api.c) so -O2 does not inline it into all 12 API wrappers. */
+uint32_t wc_HSE_RngAutoChannel(uint8_t *pOutput, uint32_t numBytes,
+                               uint8_t rngClass, wc_HSE_RngExFn fn)
+{
+    int8_t   channel;
+    int      acqRet;
+    uint32_t ret;
+
+    acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
+                                  &channel);
+    if (acqRet != 0) {
+        return (uint32_t)acqRet;
+    }
+    ret = fn(WC_HSE_MU_DEFAULT, channel, pOutput, numBytes, rngClass, NULL);
+    wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
+    return ret;
+}
+
+/* RNG buffer mode for wc_HSE_GetRandomInternal(). */
+#define WC_HSE_RNG_MODE_AUTO    0
+#define WC_HSE_RNG_MODE_BOUNCE  1
+#define WC_HSE_RNG_MODE_NATIVE  2
+
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+    #define WC_HSE_RNG_IS_BOUNCE(b)  (b)
+#else
+    /* Zero-copy disabled: always bounce so dead zero-copy branches drop out. */
+    #define WC_HSE_RNG_IS_BOUNCE(b)  1
+#endif
+
+/* Run one HSE RNG DMA transfer of chunk bytes (bounce or zero-copy). */
+static uint32_t wc_HSE_RngRunChunk(uint8_t muInstance, int8_t requestedCh,
+                                   uint8_t *pOut, uint32_t chunk,
+                                   uint8_t rngClass, void* heap, int useBounce)
 {
     volatile wc_hseSrvDescriptor_t *srvDesc;
-    uint8_t *hseBuf;
+    uint8_t *dmaBuf;
+    uint32_t cleanSize = 0U;
     uint32_t response;
     int      sendRet;
-    uint32_t segSizes[1];
-    const uint8_t *segSrcs[1];
-    uint8_t *segPtrs[1];
 
-    if (pOutput == NULL || numBytes == 0U ||
-        numBytes > WC_HSE_RNG_MAX_SIZE) {
-        return WC_HSE_SRV_RSP_INVALID_PARAM;
-    }
-
-    /* Allocate descriptor BEFORE bounce buffer so WC_HSE_CACHE_CLEAN(hseBuf)
-     * inside wc_HSE_BufferSetup_ex() executes after all XMALLOC metadata writes
-     * (belt-and-suspenders alongside WC_HSE_STRICT_CACHE_ALIGN). */
+    (void)useBounce;
+    /* Allocate descriptor BEFORE bounce buffer so WC_HSE_CACHE_CLEAN inside
+     * wc_HSE_BounceAcquire() runs after all XMALLOC metadata writes. */
     srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_RANDOM_NUM,
                                           muInstance, requestedCh, heap);
     if (srvDesc == NULL) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
-    segSizes[0] = numBytes;
-    segSrcs[0]  = NULL;
-
-    response = wc_HSE_BufferSetup_ex(1, segSizes, segSrcs, &hseBuf, segPtrs,
-                                     heap);
-    if (response != WC_HSE_SRV_RSP_OK) {
-        wc_HSE_Cleanup_ex(srvDesc, heap);
-        return response;
+    if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
+        dmaBuf = wc_HSE_BounceAcquire(muInstance, requestedCh, chunk, heap,
+                                      &cleanSize);
+        if (dmaBuf == NULL) {
+            wc_HSE_Cleanup_ex(srvDesc, heap);
+            return WC_HSE_SRV_RSP_INVALID_PARAM;
+        }
+    }
+    else {
+        /* Clean pOut before HSE DMA so dirty D-Cache lines cannot later evict
+         * over HSE's output. */
+        dmaBuf    = pOut;
+        cleanSize = chunk;
+        WC_HSE_CACHE_CLEAN(dmaBuf, cleanSize);
     }
 
     srvDesc->hseSrv.getRandomNumReq.rngClass        = rngClass;
-    srvDesc->hseSrv.getRandomNumReq.randomNumLength = numBytes;
+    srvDesc->hseSrv.getRandomNumReq.randomNumLength = chunk;
     srvDesc->hseSrv.getRandomNumReq.pRandomNum =
-        (uint32_t)(uintptr_t)hseBuf;
+        (uint32_t)(uintptr_t)dmaBuf;
 
     sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
                                         (wc_hseSrvDescriptor_t*)srvDesc,
                                         &response);
-
-    if (sendRet != 0) {
-        if (response == WC_HSE_SRV_RSP_TIMEOUT) {
-            /* HSE may still own srvDesc and hseBuf; park them until drained. */
-            wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc, hseBuf,
-                                     segSizes[0], heap);
+    if (sendRet != 0 && response == WC_HSE_SRV_RSP_TIMEOUT) {
+        /* HSE may still own srvDesc/bounce; park until drained. */
+        if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
+            WC_HSE_ABANDON_CHANNEL_BOUNCE(muInstance, requestedCh, srvDesc,
+                                          dmaBuf, chunk, heap);
         }
         else {
-            wc_HSE_Cleanup_ex(srvDesc, heap);
-            wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
+            wc_HSE_AbandonChannel_ex(muInstance, requestedCh, srvDesc,
+                                     NULL, 0U, heap);
         }
         return response;
     }
 
-    WC_HSE_CACHE_INVALIDATE(hseBuf, numBytes);
-    XMEMCPY(pOutput, hseBuf, numBytes);
-
+    if (sendRet == 0) {
+        WC_HSE_CACHE_INVALIDATE(dmaBuf, cleanSize);
+        if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
+            XMEMCPY(pOut, dmaBuf, chunk);
+        }
+    }
     wc_HSE_Cleanup_ex(srvDesc, heap);
-    wc_HSE_BufferCleanup_ex(hseBuf, segSizes[0], heap);
-    return WC_HSE_SRV_RSP_OK;
+    if (WC_HSE_RNG_IS_BOUNCE(useBounce)) {
+        WC_HSE_BOUNCE_RELEASE(dmaBuf, chunk, cleanSize, heap);
+    }
+    return response;
 }
-#else /* WC_HSE_NO_ALLOC */
-/* Static per-(MU, channel) non-cacheable bounce slots used when dynamic
- * allocation is disabled. Each 64B slot (2 cache lines) stays quarantined via
- * s_abandoned[mu][ch] on timeout until drained, so HSE DMA never targets
- * caller-owned or DRBG seed memory. */
-#define WC_HSE_RNG_STATIC_CHUNK 64U
 
-static uint8_t s_rngBounce[WC_HSE_NUM_MU_INSTANCES]
-                          [WC_HSE_MU_NUM_CHANNELS]
-                          [WC_HSE_RNG_STATIC_CHUNK] WC_HSE_NC_ATTR;
-
-static uint32_t wc_HSE_GetRandomNumbers_static_ex(uint8_t muInstance,
-                                                  int8_t requestedCh,
-                                                  uint8_t *pOutput,
-                                                  uint32_t numBytes,
-                                                  uint8_t rngClass,
-                                                  void* heap)
+/* Generate up to WC_HSE_RNG_MAX_SIZE random bytes. mode selects bounce vs
+ * zero-copy (AUTO uses zero-copy when pOutput is DMA-eligible, BOUNCE always
+ * uses port-owned bounce memory, NATIVE requires DMA-eligible pOutput). */
+static uint32_t wc_HSE_GetRandomInternal(uint8_t muInstance,
+                                         int8_t requestedCh,
+                                         uint8_t *pOutput, uint32_t numBytes,
+                                         uint8_t rngClass, void* heap,
+                                         int mode)
 {
-    uint32_t offset = 0U;
-    uint32_t remaining;
+    int useBounce = 1;
 
-    if (pOutput == NULL ||
-        numBytes > WC_HSE_RNG_MAX_SIZE ||
-        muInstance >= WC_HSE_NUM_MU_INSTANCES ||
-        requestedCh < 0 ||
-        requestedCh >= WC_HSE_MU_NUM_CHANNELS) {
+    if (pOutput == NULL || numBytes == 0U ||
+        numBytes > WC_HSE_RNG_MAX_SIZE) {
         return WC_HSE_SRV_RSP_INVALID_PARAM;
     }
 
-    remaining = numBytes;
-    while (remaining > 0U) {
-        volatile wc_hseSrvDescriptor_t *srvDesc;
-        uint8_t *bounce;
-        uint32_t chunk = (remaining > WC_HSE_RNG_STATIC_CHUNK)
-                         ? WC_HSE_RNG_STATIC_CHUNK : remaining;
-        uint32_t response;
-        int      sendRet;
-
-        srvDesc = wc_HSE_PrepareDescriptor_ex(WC_HSE_SRV_ID_GET_RANDOM_NUM,
-                                              muInstance, requestedCh, heap);
-        if (srvDesc == NULL) {
-            wc_ForceZero(pOutput, offset);
+#ifdef WC_HSE_ZERO_COPY_ENABLED
+    if (mode != WC_HSE_RNG_MODE_BOUNCE) {
+        if (wc_HSE_CanDma(pOutput, numBytes)) {
+            useBounce = 0;
+        }
+        else if (mode == WC_HSE_RNG_MODE_NATIVE) {
             return WC_HSE_SRV_RSP_INVALID_PARAM;
         }
-
-        bounce = s_rngBounce[muInstance][requestedCh];
-        srvDesc->hseSrv.getRandomNumReq.rngClass        = rngClass;
-        srvDesc->hseSrv.getRandomNumReq.randomNumLength = chunk;
-        srvDesc->hseSrv.getRandomNumReq.pRandomNum =
-            (uint32_t)(uintptr_t)bounce;
-
-        WC_HSE_CACHE_CLEAN(bounce, WC_HSE_RNG_STATIC_CHUNK);
-        sendRet = wc_HSE_SendServiceRequest(muInstance, requestedCh,
-                                            (wc_hseSrvDescriptor_t*)srvDesc,
-                                            &response);
-        if (sendRet != 0) {
-            wc_ForceZero(pOutput, offset);
-            if (response == WC_HSE_SRV_RSP_TIMEOUT) {
-                /* Channel stays quarantined in s_abandoned until late reply
-                 * drains, keeping this s_rngBounce slot HSE-owned and zeroized
-                 * on reclaim without freeing static storage. */
-                wc_HSE_AbandonChannelStatic_ex(muInstance, requestedCh, srvDesc,
-                                               bounce, WC_HSE_RNG_STATIC_CHUNK,
-                                               heap);
-            }
-            else {
-                wc_HSE_Cleanup_ex(srvDesc, heap);
-            }
-            return response;
-        }
-
-        WC_HSE_CACHE_INVALIDATE(bounce, WC_HSE_RNG_STATIC_CHUNK);
-        XMEMCPY(pOutput + offset, bounce, chunk);
-        wc_ForceZero(bounce, chunk);
-        WC_HSE_CACHE_CLEAN(bounce, WC_HSE_RNG_STATIC_CHUNK);
-        wc_HSE_Cleanup_ex(srvDesc, heap);
-        offset    += chunk;
-        remaining -= chunk;
     }
+#else
+    (void)mode;
+#endif
 
-    return WC_HSE_SRV_RSP_OK;
+#if (WC_HSE_BOUNCE_MAX_CHUNK < WC_HSE_RNG_MAX_SIZE)
+    if (useBounce && numBytes > WC_HSE_BOUNCE_MAX_CHUNK) {
+        uint32_t offset    = 0U;
+        uint32_t remaining = numBytes;
+
+        while (remaining > 0U) {
+            uint32_t chunk = remaining;
+            uint32_t rsp;
+
+            if (chunk > WC_HSE_BOUNCE_MAX_CHUNK) {
+                chunk = WC_HSE_BOUNCE_MAX_CHUNK;
+            }
+            rsp = wc_HSE_RngRunChunk(muInstance, requestedCh,
+                                     pOutput + offset, chunk, rngClass, heap,
+                                     1);
+            if (rsp != WC_HSE_SRV_RSP_OK) {
+                wc_ForceZero(pOutput, offset);
+                return rsp;
+            }
+            offset    += chunk;
+            remaining -= chunk;
+        }
+        return WC_HSE_SRV_RSP_OK;
+    }
+#endif
+
+    return wc_HSE_RngRunChunk(muInstance, requestedCh, pOutput, numBytes,
+                              rngClass, heap, useBounce);
 }
-#endif /* !WC_HSE_NO_ALLOC */
 
 #ifdef WC_HSE_ZERO_COPY_ENABLED
 uint32_t wc_HSE_GetRandomNumbers_native_ex(uint8_t muInstance,
@@ -195,21 +201,8 @@ uint32_t wc_HSE_GetRandomNumbers_native_ex(uint8_t muInstance,
                                            uint8_t *pOutput, uint32_t numBytes,
                                            uint8_t rngClass, void* heap)
 {
-    if (pOutput == NULL || numBytes == 0U ||
-        !wc_HSE_CanDma(pOutput, numBytes)) {
-        return WC_HSE_SRV_RSP_INVALID_PARAM;
-    }
-
-    /* Always DMA into a port-owned quarantined bounce buffer (never caller
-     * memory) so a timeout cannot leave late HSE DMA writing into freed or
-     * out-of-scope caller storage. */
-#ifdef WC_HSE_NO_ALLOC
-    return wc_HSE_GetRandomNumbers_static_ex(muInstance, requestedCh,
-                                             pOutput, numBytes, rngClass, heap);
-#else
-    return wc_HSE_GetRandomNumbers_alloc_ex(muInstance, requestedCh,
-                                            pOutput, numBytes, rngClass, heap);
-#endif
+    return wc_HSE_GetRandomInternal(muInstance, requestedCh, pOutput, numBytes,
+                                    rngClass, heap, WC_HSE_RNG_MODE_NATIVE);
 }
 #endif /* WC_HSE_ZERO_COPY_ENABLED */
 
@@ -217,262 +210,45 @@ uint32_t wc_HSE_GetRandomNumbers_ex(uint8_t muInstance, int8_t requestedCh,
                                     uint8_t *pOutput, uint32_t numBytes,
                                     uint8_t rngClass, void* heap)
 {
-    if (pOutput == NULL || numBytes == 0U) {
-        return WC_HSE_SRV_RSP_INVALID_PARAM;
-    }
-
-#ifdef WC_HSE_NO_ALLOC
-    return wc_HSE_GetRandomNumbers_static_ex(muInstance, requestedCh,
-                                             pOutput, numBytes, rngClass, heap);
-#else
-    return wc_HSE_GetRandomNumbers_alloc_ex(muInstance, requestedCh,
-                                            pOutput, numBytes, rngClass, heap);
-#endif
-}
-
-uint32_t wc_HSE_GetRandomNumbers(uint8_t *pOutput, uint32_t numBytes,
-                                 uint8_t rngClass)
-{
-    int8_t   channel;
-    int      acqRet;
-    uint32_t ret;
-
-    if (wc_HSE_Init() == 0U) {
-        return WC_HSE_SRV_RSP_GENERAL_ERROR;
-    }
-    acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
-                                  &channel);
-    if (acqRet != 0) {
-        return (uint32_t)acqRet;
-    }
-    ret = wc_HSE_GetRandomNumbers_ex(WC_HSE_MU_DEFAULT, channel,
-                                     pOutput, numBytes, rngClass, NULL);
-    wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
-    return ret;
+    return wc_HSE_GetRandomInternal(muInstance, requestedCh, pOutput, numBytes,
+                                    rngClass, heap, WC_HSE_RNG_MODE_AUTO);
 }
 
 #ifndef WC_HSE_NO_ALLOC
-uint32_t wc_HSE_GetRandomNumbers_alloc(uint8_t *pOutput, uint32_t numBytes,
-                                       uint8_t rngClass)
-{
-    int8_t   channel;
-    int      acqRet;
-    uint32_t ret;
-
-    if (wc_HSE_Init() == 0U) {
-        return WC_HSE_SRV_RSP_GENERAL_ERROR;
-    }
-    acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
-                                  &channel);
-    if (acqRet != 0) {
-        return (uint32_t)acqRet;
-    }
-    ret = wc_HSE_GetRandomNumbers_alloc_ex(WC_HSE_MU_DEFAULT, channel,
-                                           pOutput, numBytes, rngClass, NULL);
-    wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
-    return ret;
-}
-#endif
-
-#ifdef WC_HSE_ZERO_COPY_ENABLED
-uint32_t wc_HSE_GetRandomNumbers_native(uint8_t *pOutput, uint32_t numBytes,
-                                        uint8_t rngClass)
-{
-    int8_t   channel;
-    int      acqRet;
-    uint32_t ret;
-
-    if (wc_HSE_Init() == 0U) {
-        return WC_HSE_SRV_RSP_GENERAL_ERROR;
-    }
-    acqRet = wc_MU_AcquireChannel(WC_HSE_MU_DEFAULT, WC_HSE_CHANNEL_ANY,
-                                  &channel);
-    if (acqRet != 0) {
-        return (uint32_t)acqRet;
-    }
-    ret = wc_HSE_GetRandomNumbers_native_ex(WC_HSE_MU_DEFAULT, channel,
-                                            pOutput, numBytes, rngClass, NULL);
-    wc_MU_ReleaseChannel(WC_HSE_MU_DEFAULT, channel);
-    return ret;
-}
-#endif
-
-uint32_t wc_HSE_GetRandom_Fast_ex(uint8_t muInstance, int8_t requestedCh,
-                                  uint8_t *pOutput, uint32_t numBytes,
-                                  void* heap)
-{
-    return wc_HSE_GetRandomNumbers_ex(muInstance, requestedCh,
-                                      pOutput, numBytes,
-                                      WC_HSE_RNG_CLASS_DRG3, heap);
-}
-
-uint32_t wc_HSE_GetRandom_Fast(uint8_t *pOutput, uint32_t numBytes)
-{
-    return wc_HSE_GetRandomNumbers(pOutput, numBytes, WC_HSE_RNG_CLASS_DRG3);
-}
-
-#ifndef WC_HSE_NO_ALLOC
-uint32_t wc_HSE_GetRandom_Fast_alloc_ex(uint8_t muInstance, int8_t requestedCh,
-                                        uint8_t *pOutput, uint32_t numBytes,
-                                        void* heap)
-{
-    return wc_HSE_GetRandomNumbers_alloc_ex(muInstance, requestedCh,
-                                            pOutput, numBytes,
-                                            WC_HSE_RNG_CLASS_DRG3, heap);
-}
-
-uint32_t wc_HSE_GetRandom_Fast_alloc(uint8_t *pOutput, uint32_t numBytes)
-{
-    return wc_HSE_GetRandomNumbers_alloc(pOutput, numBytes,
-                                         WC_HSE_RNG_CLASS_DRG3);
-}
-#endif
-
-#ifdef WC_HSE_ZERO_COPY_ENABLED
-uint32_t wc_HSE_GetRandom_Fast_native_ex(uint8_t muInstance,
-                                         int8_t requestedCh,
-                                         uint8_t *pOutput, uint32_t numBytes,
-                                         void* heap)
-{
-    return wc_HSE_GetRandomNumbers_native_ex(muInstance, requestedCh,
-                                             pOutput, numBytes,
-                                             WC_HSE_RNG_CLASS_DRG3, heap);
-}
-
-uint32_t wc_HSE_GetRandom_Fast_native(uint8_t *pOutput, uint32_t numBytes)
-{
-    return wc_HSE_GetRandomNumbers_native(pOutput, numBytes,
-                                          WC_HSE_RNG_CLASS_DRG3);
-}
-#endif
-
-uint32_t wc_HSE_GetRandom_Secure_ex(uint8_t muInstance, int8_t requestedCh,
-                                    uint8_t *pOutput, uint32_t numBytes,
-                                    void* heap)
-{
-    return wc_HSE_GetRandomNumbers_ex(muInstance, requestedCh,
-                                      pOutput, numBytes,
-                                      WC_HSE_RNG_CLASS_DRG4, heap);
-}
-
-uint32_t wc_HSE_GetRandom_Secure(uint8_t *pOutput, uint32_t numBytes)
-{
-    return wc_HSE_GetRandomNumbers(pOutput, numBytes, WC_HSE_RNG_CLASS_DRG4);
-}
-
-#ifndef WC_HSE_NO_ALLOC
-uint32_t wc_HSE_GetRandom_Secure_alloc_ex(uint8_t muInstance,
+uint32_t wc_HSE_GetRandomNumbers_alloc_ex(uint8_t muInstance,
                                           int8_t requestedCh,
                                           uint8_t *pOutput, uint32_t numBytes,
-                                          void* heap)
+                                          uint8_t rngClass, void* heap)
 {
-    return wc_HSE_GetRandomNumbers_alloc_ex(muInstance, requestedCh,
-                                            pOutput, numBytes,
-                                            WC_HSE_RNG_CLASS_DRG4, heap);
+    return wc_HSE_GetRandomInternal(muInstance, requestedCh, pOutput, numBytes,
+                                    rngClass, heap, WC_HSE_RNG_MODE_BOUNCE);
 }
-
-uint32_t wc_HSE_GetRandom_Secure_alloc(uint8_t *pOutput, uint32_t numBytes)
-{
-    return wc_HSE_GetRandomNumbers_alloc(pOutput, numBytes,
-                                         WC_HSE_RNG_CLASS_DRG4);
-}
-#endif
-
-#ifdef WC_HSE_ZERO_COPY_ENABLED
-uint32_t wc_HSE_GetRandom_Secure_native_ex(uint8_t muInstance,
-                                           int8_t requestedCh,
-                                           uint8_t *pOutput, uint32_t numBytes,
-                                           void* heap)
-{
-    return wc_HSE_GetRandomNumbers_native_ex(muInstance, requestedCh,
-                                             pOutput, numBytes,
-                                             WC_HSE_RNG_CLASS_DRG4, heap);
-}
-
-uint32_t wc_HSE_GetRandom_Secure_native(uint8_t *pOutput, uint32_t numBytes)
-{
-    return wc_HSE_GetRandomNumbers_native(pOutput, numBytes,
-                                          WC_HSE_RNG_CLASS_DRG4);
-}
-#endif
-
-uint32_t wc_HSE_GetRandom_MostSecure_ex(uint8_t muInstance, int8_t requestedCh,
-                                        uint8_t *pOutput, uint32_t numBytes,
-                                        void* heap)
-{
-    return wc_HSE_GetRandomNumbers_ex(muInstance, requestedCh,
-                                      pOutput, numBytes,
-                                      WC_HSE_RNG_CLASS_PTG3, heap);
-}
-
-uint32_t wc_HSE_GetRandom_MostSecure(uint8_t *pOutput, uint32_t numBytes)
-{
-    return wc_HSE_GetRandomNumbers(pOutput, numBytes, WC_HSE_RNG_CLASS_PTG3);
-}
-
-#ifndef WC_HSE_NO_ALLOC
-uint32_t wc_HSE_GetRandom_MostSecure_alloc_ex(uint8_t muInstance,
-                                              int8_t requestedCh,
-                                              uint8_t *pOutput,
-                                              uint32_t numBytes, void* heap)
-{
-    return wc_HSE_GetRandomNumbers_alloc_ex(muInstance, requestedCh,
-                                            pOutput, numBytes,
-                                            WC_HSE_RNG_CLASS_PTG3, heap);
-}
-
-uint32_t wc_HSE_GetRandom_MostSecure_alloc(uint8_t *pOutput, uint32_t numBytes)
-{
-    return wc_HSE_GetRandomNumbers_alloc(pOutput, numBytes,
-                                         WC_HSE_RNG_CLASS_PTG3);
-}
-#endif
-
-#ifdef WC_HSE_ZERO_COPY_ENABLED
-uint32_t wc_HSE_GetRandom_MostSecure_native_ex(uint8_t muInstance,
-                                               int8_t requestedCh,
-                                               uint8_t *pOutput,
-                                               uint32_t numBytes, void* heap)
-{
-    return wc_HSE_GetRandomNumbers_native_ex(muInstance, requestedCh,
-                                             pOutput, numBytes,
-                                             WC_HSE_RNG_CLASS_PTG3, heap);
-}
-
-uint32_t wc_HSE_GetRandom_MostSecure_native(uint8_t *pOutput,
-                                            uint32_t numBytes)
-{
-    return wc_HSE_GetRandomNumbers_native(pOutput, numBytes,
-                                          WC_HSE_RNG_CLASS_PTG3);
-}
-#endif
+#endif /* !WC_HSE_NO_ALLOC */
 
 /* =============================================================================
  *  wolfCrypt RNG / SEED CryptoCB Handlers
  * ===========================================================================*/
+
+#ifndef WOLFSSL_S32K3_NO_RNG_PRINT
+    #define WC_HSE_RNG_CB_PRINTF  WOLFSSL_S32K3_DEBUG_CRYPTOCB_PRINTF
+#else
+    /* RNG CryptoCB logging suppressed: compiles to no-op. */
+    #define WC_HSE_RNG_CB_PRINTF(...)  ((void)0)
+#endif
 
 int wc_S32K3_CryptoCb_Rng(wc_CryptoInfo* info)
 {
     return wc_S32K3_CryptoCb_RngPerTuple(WC_DEFAULT_RNG_DEVID, info, NULL);
 }
 
-int wc_s32k3_trng_ex(byte* output, word32 sz,
-                     uint8_t rngClass, uint8_t mu,
-                     int8_t channel, void* heap)
+static int wc_s32k3_trng_core(byte* output, word32 sz,
+                              uint8_t rngClass, uint8_t mu,
+                              int8_t channel, void* heap, int mode)
 {
     uint32_t hse_response;
     uint32_t bytesRemaining;
     uint32_t offset;
     uint32_t chunkSize;
-#ifdef WC_HSE_NO_ALLOC
-    #if (WC_HSE_RNG_STATIC_CHUNK < WC_HSE_RNG_MAX_SIZE)
-    const uint32_t maxChunk = WC_HSE_RNG_STATIC_CHUNK;
-    #else
-    const uint32_t maxChunk = WC_HSE_RNG_MAX_SIZE;
-    #endif
-#else
-    const uint32_t maxChunk = WC_HSE_RNG_MAX_SIZE;
-#endif
 
     if (sz == 0) {
         return 0;
@@ -482,23 +258,15 @@ int wc_s32k3_trng_ex(byte* output, word32 sz,
     offset = 0;
 
     while (bytesRemaining > 0) {
-        if (bytesRemaining > maxChunk) {
-            chunkSize = maxChunk;
+        if (bytesRemaining > WC_HSE_RNG_MAX_SIZE) {
+            chunkSize = WC_HSE_RNG_MAX_SIZE;
         }
         else {
             chunkSize = bytesRemaining;
         }
 
-        /* Always DMA into a port-owned bounce buffer (never caller/seed RAM)
-         * so a timeout cannot leave late HSE DMA writing into freed DRBG seed
-         * or popped stack memory. */
-#ifdef WC_HSE_NO_ALLOC
-        hse_response = wc_HSE_GetRandomNumbers_static_ex(
-            mu, channel, output + offset, chunkSize, rngClass, heap);
-#else
-        hse_response = wc_HSE_GetRandomNumbers_alloc_ex(
-            mu, channel, output + offset, chunkSize, rngClass, heap);
-#endif
+        hse_response = wc_HSE_GetRandomInternal(
+            mu, channel, output + offset, chunkSize, rngClass, heap, mode);
         if (hse_response != WC_HSE_SRV_RSP_OK) {
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "HSE RNG failed (mu=%u class=%u): 0x%08X\r\n",
@@ -519,32 +287,25 @@ int wc_s32k3_trng_ex(byte* output, word32 sz,
     return 0;
 }
 
+int wc_s32k3_trng_ex(byte* output, word32 sz,
+                     uint8_t rngClass, uint8_t mu,
+                     int8_t channel, void* heap)
+{
+    return wc_s32k3_trng_core(output, sz, rngClass, mu, channel, heap,
+                              WC_HSE_RNG_MODE_AUTO);
+}
+
 int wc_s32k3_trng(byte* output, word32 sz, void* heap)
 {
-    int     ret;
-    int8_t  channel;
-    uint8_t rngClass;
-
-    if (wc_HSE_Init() == 0U) {
-        return WC_HW_E;
-    }
-
-#if WC_HSE_DEFAULT_RNG_IS_DRG3
-    rngClass = WC_HSE_RNG_CLASS_DRG3;
-#elif (WC_DEFAULT_RNG_CLASS == WC_HSE_RNG_CLASS_DRG4_NUM)
-    rngClass = WC_HSE_RNG_CLASS_DRG4;
-#elif (WC_DEFAULT_RNG_CLASS == WC_HSE_RNG_CLASS_PTG3_NUM)
-    rngClass = WC_HSE_RNG_CLASS_PTG3;
-#else
-    #error "Unsupported WC_DEFAULT_RNG_CLASS"
-#endif
+    int    ret;
+    int8_t channel;
 
     ret = wc_MU_AcquireChannel(WC_DEFAULT_RNG_MU, WC_HSE_CHANNEL_ANY,
                                &channel);
     if (ret != 0) {
         return ret;
     }
-    ret = wc_s32k3_trng_ex(output, sz, rngClass,
+    ret = wc_s32k3_trng_ex(output, sz, WC_HSE_DEFAULT_RNG_CLASS,
                            WC_DEFAULT_RNG_MU, channel, heap);
     wc_MU_ReleaseChannel(WC_DEFAULT_RNG_MU, channel);
     return ret;
@@ -554,8 +315,9 @@ int wc_S32K3_CryptoCb_RngPerTuple(int devId, wc_CryptoInfo* info, void* ctx)
 {
     uint8_t rngClass;
     uint8_t mu;
-    int ret;
-    int8_t channel;
+    int     ret;
+    int     mode;
+    int8_t  channel;
     byte*   out  = NULL;
     word32  sz   = 0;
     void*   heap = NULL;
@@ -565,6 +327,7 @@ int wc_S32K3_CryptoCb_RngPerTuple(int devId, wc_CryptoInfo* info, void* ctx)
         return BAD_FUNC_ARG;
     }
 
+    /* Switch compiles to compact CSWTCH byte tables on contiguous devIds. */
     switch (devId) {
         case WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0:
             rngClass = WC_HSE_RNG_CLASS_DRG3;
@@ -595,15 +358,19 @@ int wc_S32K3_CryptoCb_RngPerTuple(int devId, wc_CryptoInfo* info, void* ctx)
     }
 
     if (info->algo_type == WC_ALGO_TYPE_SEED) {
-        out = info->seed.seed;
-        sz  = info->seed.sz;
+        /* DRBG seed buffer is ephemeral (freed immediately on error in
+         * wc_InitRng_ex); bounce so HSE never DMAs into freed seed memory. */
+        out  = info->seed.seed;
+        sz   = info->seed.sz;
+        mode = WC_HSE_RNG_MODE_BOUNCE;
     }
     else if (info->algo_type == WC_ALGO_TYPE_RNG) {
 #ifndef WOLFSSL_S32K3_RNG_DIRECT
         return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
 #else
-        out = info->rng.out;
-        sz  = info->rng.sz;
+        out  = info->rng.out;
+        sz   = info->rng.sz;
+        mode = WC_HSE_RNG_MODE_AUTO;
         if (info->rng.rng != NULL) {
             heap = info->rng.rng->heap;
         }
@@ -617,56 +384,49 @@ int wc_S32K3_CryptoCb_RngPerTuple(int devId, wc_CryptoInfo* info, void* ctx)
         return 0;
     }
 
-    if (wc_HSE_Init() == 0U) {
+    if (wc_HSE_IsInitialized() == 0U) {
         return WC_HW_E;
     }
 
-#ifndef WOLFSSL_S32K3_NO_RNG_PRINT
-    WOLFSSL_S32K3_DEBUG_CRYPTOCB_PRINTF(
+    WC_HSE_RNG_CB_PRINTF(
         "\t==> CryptoCB: RNG - Generating %u bytes (devId=%d)\r\n",
         (unsigned)sz, devId);
-#endif
     ret = wc_MU_AcquireChannel(mu, WC_HSE_CHANNEL_ANY, &channel);
     if (ret != 0) {
         return WC_HW_E;
     }
-    ret = wc_s32k3_trng_ex(out, sz, rngClass, mu, channel, heap);
+    ret = wc_s32k3_trng_core(out, sz, rngClass, mu, channel, heap, mode);
     wc_MU_ReleaseChannel(mu, channel);
-#ifndef WOLFSSL_S32K3_NO_RNG_PRINT
-    WOLFSSL_S32K3_DEBUG_CRYPTOCB_PRINTF(
+    WC_HSE_RNG_CB_PRINTF(
         "\t<== CryptoCB: RNG - Complete (ret=%d)\r\n", ret);
-#endif
     return ret;
 }
 
+static const int s_rngDevIds[] = {
+    WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0,
+    WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0,
+    WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0,
+#if (WC_HSE_NUM_MU_INSTANCES >= 2)
+    WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1,
+    WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1,
+    WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1,
+#endif
+};
+
 int wc_S32K3_RegisterRngDevices(void)
 {
-    static const int devIds[] = {
-        WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0,
-#if (WC_HSE_NUM_MU_INSTANCES >= 2)
-        WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1,
-#endif
-        WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0,
-#if (WC_HSE_NUM_MU_INSTANCES >= 2)
-        WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1,
-#endif
-        WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0,
-#if (WC_HSE_NUM_MU_INSTANCES >= 2)
-        WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1,
-#endif
-    };
     int rc;
     int registered;
     int i;
 
     registered = 0;
-    for (i = 0; i < (int)(sizeof(devIds) / sizeof(devIds[0])); i++) {
-        rc = wc_CryptoCb_RegisterDevice(devIds[i],
+    for (i = 0; i < (int)(sizeof(s_rngDevIds) / sizeof(s_rngDevIds[0])); i++) {
+        rc = wc_CryptoCb_RegisterDevice(s_rngDevIds[i],
                                         wc_S32K3_CryptoCb_RngPerTuple, NULL);
         if (rc != 0) {
             while (registered > 0) {
                 registered--;
-                wc_CryptoCb_UnRegisterDevice(devIds[registered]);
+                wc_CryptoCb_UnRegisterDevice(s_rngDevIds[registered]);
             }
             return rc;
         }
@@ -677,18 +437,12 @@ int wc_S32K3_RegisterRngDevices(void)
 
 void wc_S32K3_UnRegisterRngDevices(void)
 {
-    wc_CryptoCb_UnRegisterDevice(WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0);
-#if (WC_HSE_NUM_MU_INSTANCES >= 2)
-    wc_CryptoCb_UnRegisterDevice(WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1);
-#endif
-    wc_CryptoCb_UnRegisterDevice(WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0);
-#if (WC_HSE_NUM_MU_INSTANCES >= 2)
-    wc_CryptoCb_UnRegisterDevice(WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1);
-#endif
-    wc_CryptoCb_UnRegisterDevice(WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0);
-#if (WC_HSE_NUM_MU_INSTANCES >= 2)
-    wc_CryptoCb_UnRegisterDevice(WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1);
-#endif
+    int i;
+
+    for (i = 0; i < (int)(sizeof(s_rngDevIds) / sizeof(s_rngDevIds[0])); i++) {
+        wc_CryptoCb_UnRegisterDevice(s_rngDevIds[i]);
+    }
+    return;
 }
 
 #endif /* WOLFSSL_S32 && WOLFSSL_S32K3 && WOLFSSL_S32K3_TRNG */

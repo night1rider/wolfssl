@@ -330,7 +330,10 @@ static WC_INLINE uint32_t wc_MU_GetBaseAddr(uint8_t muInstance)
         return 0U;
     }
 #if (WC_HSE_NUM_MU_INSTANCES >= 2)
-    return (muInstance == 0U) ? IP_MU_0__MUB_BASE : IP_MU_1__MUB_BASE;
+    if (muInstance == 0U) {
+        return IP_MU_0__MUB_BASE;
+    }
+    return IP_MU_1__MUB_BASE;
 #else
     return IP_MU_0__MUB_BASE;
 #endif
@@ -712,16 +715,18 @@ WC_HSE_API int wc_debug_channel_flight_hse(uint8_t muInstance, int cmd,
                                         uint32_t *out);
 #endif
 
-/* Query HSE lifecycle or FW version on WC_HSE_MU_DEFAULT (auto-inits HSE;
+/* Query HSE lifecycle or FW version on WC_HSE_MU_DEFAULT (requires HSE init;
  * quarantines on timeout). Returns WC_HSE_SRV_RSP_OK, (uint32_t)BAD_FUNC_ARG,
  * WC_HSE_SRV_RSP_TIMEOUT, or an HSE error code. */
 WC_HSE_API uint32_t wc_HSE_GetLifecycle(uint8_t* lifecycleState);
 WC_HSE_API uint32_t wc_HSE_GetFwVersion(uint8_t* pMajor, uint8_t* pMinor,
                                      uint16_t* pPatch);
-/* Bring up HSE transport (check HSE_STATUS_INIT_OK, initialize per-MU mutexes,
- * install MU RX IRQ handlers at WC_HSE_MU_IRQ_PRIO). Idempotent.
- * Returns 1 on success, 0 on failure (boolean convention). */
+/* Bring up / tear down HSE transport (check HSE_STATUS_INIT_OK, manage per-MU
+ * mutexes and MU RX IRQ masking). Idempotent. wc_HSE_Init() / IsInitialized()
+ * return 1 on success / initialized, 0 otherwise. */
 WC_HSE_API unsigned int wc_HSE_Init(void);
+WC_HSE_API void wc_HSE_DeInit(void);
+WC_HSE_API unsigned int wc_HSE_IsInitialized(void);
 #endif /* BUILDING_WOLFSSL || WC_HSE_PUBLIC */
 
 /* =============================================================================
@@ -767,30 +772,34 @@ WC_HSE_API unsigned int wc_HSE_Init(void);
 #undef WC_HSE_RNG_CAT2
 #undef WC_HSE_RNG_CAT2_
 
-#if   WC_HSE_DEFAULT_RNG_IS_DRG3 && \
-      (WC_DEFAULT_RNG_MU == 0)
-    #define WC_DEFAULT_RNG_DEVID   WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0
-#elif WC_HSE_DEFAULT_RNG_IS_DRG3 && \
-      (WC_DEFAULT_RNG_MU == 1)
-    #define WC_DEFAULT_RNG_DEVID   WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1
-#elif (WC_DEFAULT_RNG_CLASS == WC_HSE_RNG_CLASS_DRG4_NUM) && \
-      (WC_DEFAULT_RNG_MU == 0)
-    #define WC_DEFAULT_RNG_DEVID   WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0
-#elif (WC_DEFAULT_RNG_CLASS == WC_HSE_RNG_CLASS_DRG4_NUM) && \
-      (WC_DEFAULT_RNG_MU == 1)
-    #define WC_DEFAULT_RNG_DEVID   WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1
-#elif (WC_DEFAULT_RNG_CLASS == WC_HSE_RNG_CLASS_PTG3_NUM) && \
-      (WC_DEFAULT_RNG_MU == 0)
-    #define WC_DEFAULT_RNG_DEVID   WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0
-#elif (WC_DEFAULT_RNG_CLASS == WC_HSE_RNG_CLASS_PTG3_NUM) && \
-      (WC_DEFAULT_RNG_MU == 1)
-    #define WC_DEFAULT_RNG_DEVID   WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1
+#if WC_HSE_DEFAULT_RNG_IS_DRG3
+    #define WC_HSE_DEFAULT_RNG_CLASS  WC_HSE_RNG_CLASS_DRG3
+    #if (WC_DEFAULT_RNG_MU == 0)
+        #define WC_DEFAULT_RNG_DEVID  WOLFSSL_S32K3_DEVID_RNG_DRG3_MU0
+    #else
+        #define WC_DEFAULT_RNG_DEVID  WOLFSSL_S32K3_DEVID_RNG_DRG3_MU1
+    #endif
+#elif (WC_DEFAULT_RNG_CLASS == WC_HSE_RNG_CLASS_DRG4_NUM)
+    #define WC_HSE_DEFAULT_RNG_CLASS  WC_HSE_RNG_CLASS_DRG4
+    #if (WC_DEFAULT_RNG_MU == 0)
+        #define WC_DEFAULT_RNG_DEVID  WOLFSSL_S32K3_DEVID_RNG_DRG4_MU0
+    #else
+        #define WC_DEFAULT_RNG_DEVID  WOLFSSL_S32K3_DEVID_RNG_DRG4_MU1
+    #endif
+#elif (WC_DEFAULT_RNG_CLASS == WC_HSE_RNG_CLASS_PTG3_NUM)
+    #define WC_HSE_DEFAULT_RNG_CLASS  WC_HSE_RNG_CLASS_PTG3
+    #if (WC_DEFAULT_RNG_MU == 0)
+        #define WC_DEFAULT_RNG_DEVID  WOLFSSL_S32K3_DEVID_RNG_PTG3_MU0
+    #else
+        #define WC_DEFAULT_RNG_DEVID  WOLFSSL_S32K3_DEVID_RNG_PTG3_MU1
+    #endif
 #else
-    #error "Unsupported WC_DEFAULT_RNG_CLASS / WC_DEFAULT_RNG_MU combination"
+    #error "Unsupported WC_DEFAULT_RNG_CLASS"
 #endif
+#undef WC_HSE_DEFAULT_RNG_IS_DRG3
 
 /* Low-level HSE RNG HAL (max 512 B/call; _Fast=DRG3, _Secure=DRG4, _MostSecure
- * =PTG3; _alloc=heap bounce, _native=DMA-window checked + port-owned bounce).
+ * =PTG3; _alloc=heap bounce, _native=true zero-copy into DMA-checked buffer).
  * *_ex takes an owned channel; non-_ex auto-inits on WC_HSE_MU_DEFAULT. */
 #if defined(WOLFSSL_S32K3_TRNG) && \
     (defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC))

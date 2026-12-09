@@ -1037,15 +1037,20 @@ int wolfCrypt_Init(void)
         }
     #endif
 
-    /* Optional auto-registration of the NXP S32K3 HSE device (off by default).
-     * Apps normally call wc_S32K3_CryptoCb_RegisterDevice() explicitly; define
-     * WOLFSSL_S32K3_AUTO_REGISTER to register here during wolfCrypt_Init(). */
-    #if defined(WOLFSSL_S32K3) && defined(WOLF_CRYPTO_CB) && \
-        defined(WOLFSSL_S32K3_AUTO_REGISTER)
-        ret = wc_S32K3_CryptoCb_RegisterDevice(WOLFSSL_S32_DEVID);
-        if (ret != 0) {
+    /* Initialize the NXP S32K3 HSE transport once at startup; define
+     * WOLFSSL_S32K3_AUTO_REGISTER to also auto-register WOLFSSL_S32_DEVID. */
+    #if defined(WOLFSSL_S32K3) && defined(WOLF_CRYPTO_CB)
+        if (wc_HSE_Init() == 0U) {
+            WOLFSSL_MSG("S32K3 HSE init failed");
+            ret = WC_HW_E;
             WOLFCRYPT_INIT_RAISE_BAD_STATE();
         }
+        #ifdef WOLFSSL_S32K3_AUTO_REGISTER
+            ret = wc_S32K3_CryptoCb_RegisterDevice(WOLFSSL_S32_DEVID);
+            if (ret != 0) {
+                WOLFCRYPT_INIT_RAISE_BAD_STATE();
+            }
+        #endif
     #endif
 
     /* Register the Silicon Labs Secure Element device so wolfCrypt operations
@@ -1402,6 +1407,9 @@ int wolfCrypt_Cleanup(void)
     #endif
     #if defined(WOLFSSL_SEC_QORIQ)
         wc_SecQoriqFree();
+    #endif
+    #if defined(WOLFSSL_S32K3) && defined(WOLF_CRYPTO_CB)
+        wc_HSE_DeInit();
     #endif
     #if defined(WOLFSSL_TI_AM64X_R5)
         ti_sa2ul_port_cleanup();

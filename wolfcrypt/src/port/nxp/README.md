@@ -853,11 +853,17 @@ DMA-window validation, and D-flash interlocks) plus hardware RNG/SEED offload:
 
 ### Building and required NXP headers
 
-There is no autoconf/CMake option for S32K3 HSE; add the four port sources to
-your embedded project alongside wolfCrypt core sources:
+There is no autoconf/CMake option for S32K3 HSE; add the port sources to
+your embedded project alongside wolfCrypt core sources (compile both
+`hse_mu_st.c` and `hse_mu_mt.c`, or only the one matching your
+`SINGLE_THREADED` / `WC_HSE_SINGLE_THREADED` mode):
 
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_mu.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_dma.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_mu_st.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_mu_mt.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_rng.c`
+- `wolfcrypt/src/port/nxp/s32k3_hse/hse_rng_api.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_cryptocb.c`
 - `wolfcrypt/src/port/nxp/s32k3_hse/hse_util.c`
 

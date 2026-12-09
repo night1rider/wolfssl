@@ -63,36 +63,41 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
     wc_CryptoCb_InfoString(infoArg);
 #endif
 
-    switch (infoArg->algo_type) {
 #ifdef WOLF_CRYPTO_CB_CMD
-        case WC_ALGO_TYPE_NONE:
-            if (infoArg->cmd.type == WC_CRYPTOCB_CMD_TYPE_REGISTER) {
-                if (wc_S32K3_IsChildRngDevId(devIdArg)) {
-                    return BAD_FUNC_ARG;
-                }
-                if (!wc_HSE_Init()) {
-                    return WC_HW_E;
-                }
+    if (infoArg->algo_type == WC_ALGO_TYPE_NONE) {
+        if (infoArg->cmd.type == WC_CRYPTOCB_CMD_TYPE_REGISTER) {
+            if (wc_S32K3_IsChildRngDevId(devIdArg)) {
+                return BAD_FUNC_ARG;
+            }
+            if (!wc_HSE_Init()) {
+                return WC_HW_E;
+            }
 #ifdef WOLFSSL_S32K3_TRNG
-                ret = wc_S32K3_RegisterRngDevices();
-                if (ret != 0) {
-                    return ret;
-                }
-#endif
-                ret = 0;
+            ret = wc_S32K3_RegisterRngDevices();
+            if (ret != 0) {
+                return ret;
             }
-            else if (infoArg->cmd.type == WC_CRYPTOCB_CMD_TYPE_UNREGISTER) {
+#endif
+            return 0;
+        }
+        else if (infoArg->cmd.type == WC_CRYPTOCB_CMD_TYPE_UNREGISTER) {
 #ifdef WOLFSSL_S32K3_TRNG
-                wc_S32K3_UnRegisterRngDevices();
+            wc_S32K3_UnRegisterRngDevices();
 #endif
-                wc_HSE_ReclaimAllAbandoned();
-                ret = 0;
-            }
-            else {
-                ret = WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
-            }
-            break;
+            WC_HSE_RECLAIM_ALL_ABANDONED();
+            return 0;
+        }
+        else {
+            return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
+        }
+    }
 #endif /* WOLF_CRYPTO_CB_CMD */
+
+    if (wc_HSE_IsInitialized() == 0U) {
+        return WC_HW_E;
+    }
+
+    switch (infoArg->algo_type) {
 #ifdef WC_S32_CRYPTOCB_RNG
         case WC_ALGO_TYPE_RNG:
         case WC_ALGO_TYPE_SEED:
@@ -148,6 +153,7 @@ void wc_S32K3_CryptoCb_UnRegisterDevice(int devId)
         return;
     }
     wc_CryptoCb_UnRegisterDevice(devId);
+    return;
 }
 
 #if defined(WOLF_CRYPTO_CB_COPY)

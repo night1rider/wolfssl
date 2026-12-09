@@ -32,9 +32,28 @@
 
 #include <wolfssl/wolfcrypt/cryptocb.h>
 
+#ifndef WC_HSE_LOCAL
+    #define WC_HSE_LOCAL WOLFSSL_LOCAL
+#endif
+#ifndef WC_HSE_API
+    #ifdef WC_HSE_PUBLIC
+        #define WC_HSE_API WOLFSSL_API
+    #else
+        #define WC_HSE_API WC_HSE_LOCAL
+    #endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#if defined(BUILDING_WOLFSSL) || defined(WC_HSE_PUBLIC)
+/* Bring up / tear down S32K3 HSE transport (BSP-free declarations for
+ * wolfCrypt_Init() / wolfCrypt_Cleanup() in wc_port.c). */
+WC_HSE_API unsigned int wc_HSE_Init(void);
+WC_HSE_API void wc_HSE_DeInit(void);
+WC_HSE_API unsigned int wc_HSE_IsInitialized(void);
+#endif /* BUILDING_WOLFSSL || WC_HSE_PUBLIC */
 
 /* Generic CryptoCB dispatcher for NXP S32K3 HSE (umbrella devId; REGISTER
  * rejects WOLFSSL_S32K3_DEVID_RNG_* child devIds with BAD_FUNC_ARG).
