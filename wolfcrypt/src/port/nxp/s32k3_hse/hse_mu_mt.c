@@ -217,13 +217,15 @@ void wc_HSE_ReclaimAllAbandoned(void)
     uint8_t mu;
     int8_t  ch;
 
+    if (!s_mu_mutex_init) {
+        return;
+    }
     for (mu = 0; mu < WC_HSE_NUM_MU_INSTANCES; mu++) {
         for (ch = 0; ch < WC_HSE_MU_NUM_CHANNELS; ch++) {
             wc_HSE_AbandonedSlot_t reclaimed;
-            int claimedForFree = 0;
 
             reclaimed.active = 0U;
-            if (s_mu_mutex_init && wc_LockMutex(&s_mu_mutex[mu]) == 0) {
+            if (wc_LockMutex(&s_mu_mutex[mu]) == 0) {
                 volatile uint8_t* claim = &s_channel_claims[mu].claims[ch];
                 if (*claim == 0) {
                     (void)wc_HSE_TryReclaimAbandoned(mu, ch, &reclaimed, 0);
@@ -232,13 +234,12 @@ void wc_HSE_ReclaimAllAbandoned(void)
                          * so no concurrent acquirer reuses a static slot
                          * while wc_ForceZero() runs outside the lock. */
                         *claim = 1;
-                        claimedForFree = 1;
                     }
                 }
                 wc_UnLockMutex(&s_mu_mutex[mu]);
             }
-            wc_HSE_FreeReclaimed(&reclaimed);
-            if (claimedForFree) {
+            if (reclaimed.active) {
+                wc_HSE_FreeReclaimed(&reclaimed);
                 wc_MU_ReleaseChannel(mu, ch);
             }
         }
