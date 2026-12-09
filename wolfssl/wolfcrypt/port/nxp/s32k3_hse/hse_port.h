@@ -658,7 +658,7 @@ WC_HSE_API void wc_HSE_AbandonChannel_ex(uint8_t muInstance, int8_t channel,
 
 /* Acquire/release an HSE streaming slot (0..WC_HSE_STREAMS_PER_MU-1).
  * Bounded FIFO queue in MT (returns 0, BAD_FUNC_ARG, BAD_MUTEX_E, WC_HW_E);
- * returns stream 0 directly under WC_HSE_SINGLE_THREADED. */
+ * single-lock slot table under WC_HSE_SINGLE_THREADED. */
 WC_HSE_API int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId);
 WC_HSE_API void wc_HSE_ReleaseStream(uint8_t muInstance, int8_t streamId);
 

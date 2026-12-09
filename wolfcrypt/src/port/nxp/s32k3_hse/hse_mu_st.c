@@ -103,23 +103,67 @@ void wc_MU_ReleaseChannel(uint8_t muInstance, int8_t channel)
     return;
 }
 
+static volatile uint8_t s_stStreamClaim[WC_HSE_NUM_MU_INSTANCES]
+                                       [WC_HSE_STREAMS_PER_MU];
+
 int wc_HSE_AcquireStream(uint8_t muInstance, int8_t* outStreamId)
 {
+    int ret;
+    uint8_t s;
+#ifndef SINGLE_THREADED
+    uint32_t waitCount = 0;
+#endif
+
     if (outStreamId == NULL || muInstance >= WC_HSE_NUM_MU_INSTANCES) {
         return BAD_FUNC_ARG;
     }
     if (wc_HSE_IsInitialized() == 0U) {
         return WC_HW_E;
     }
-    *outStreamId = 0;
-    return 0;
+#ifndef SINGLE_THREADED
+    while (1) {
+#endif
+        ret = wolfSSL_CryptHwMutexLock();
+        if (ret != 0) {
+            return ret;
+        }
+        for (s = 0U; s < (uint8_t)WC_HSE_STREAMS_PER_MU; s++) {
+            if (s_stStreamClaim[muInstance][s] == 0U) {
+                s_stStreamClaim[muInstance][s] = 1U;
+                wolfSSL_CryptHwMutexUnLock();
+                *outStreamId = (int8_t)s;
+                return 0;
+            }
+        }
+        wolfSSL_CryptHwMutexUnLock();
+#ifdef SINGLE_THREADED
+        return WC_HW_E;
+#else
+        waitCount++;
+        if (waitCount >= WC_HSE_MU_TIMEOUT) {
+            return WC_HW_E;
+        }
+        WC_HSE_YIELD();
+    }
+#endif
 }
 
 void wc_HSE_ReleaseStream(uint8_t muInstance, int8_t streamId)
 {
-    /* Single-threaded: stream 0 is uncontended, nothing to release. */
-    (void)muInstance;
-    (void)streamId;
+    int locked;
+
+    if (muInstance >= WC_HSE_NUM_MU_INSTANCES || streamId < 0 ||
+        (uint8_t)streamId >= (uint8_t)WC_HSE_STREAMS_PER_MU) {
+        return;
+    }
+    locked = (wolfSSL_CryptHwMutexLock() == 0);
+    s_stStreamClaim[muInstance][(uint8_t)streamId] = 0U;
+    if (locked) {
+        wolfSSL_CryptHwMutexUnLock();
+    }
+    else {
+        WC_HSE_MEMORY_BARRIER();
+    }
     return;
 }
 
