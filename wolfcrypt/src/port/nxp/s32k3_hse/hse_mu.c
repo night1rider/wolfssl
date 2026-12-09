@@ -54,6 +54,9 @@
 #define WC_MU_TX_IDLE(base, mask) \
     (((WC_MU_REG_READ32((base) + WC_MU_TSR_OFFSET) & (mask)) != 0UL) && \
      ((WC_MU_REG_READ32((base) + WC_MU_FSR_OFFSET) & (mask)) == 0UL))
+/* True when a receive response is pending in RSR for mask. */
+#define WC_MU_RX_READY(base, mask) \
+    ((WC_MU_REG_READ32((base) + WC_MU_RSR_OFFSET) & (mask)) != 0UL)
 
 #define WC_MU_INT_MASK_ALL   0xFFFFFFFFUL
 #define WC_MU_INT_TYPE_COUNT 3U
@@ -327,8 +330,7 @@ uint8_t wc_MU_IsChannelClean(uint8_t muInstance, int8_t channel)
         return 0;
     }
     mask = 1UL << (uint32_t)channel;
-    if (!WC_MU_TX_IDLE(muBase, mask) ||
-        (WC_MU_REG_READ32(muBase + WC_MU_RSR_OFFSET) & mask) != 0UL) {
+    if (!WC_MU_TX_IDLE(muBase, mask) || WC_MU_RX_READY(muBase, mask)) {
         return 0;
     }
     return 1;
@@ -604,25 +606,22 @@ static int wc_HSE_WaitHseStatusBit(uint8_t muInstance, uint16_t statusBit,
 static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
                                uint32_t muBase, uint32_t mask)
 {
-    volatile uint8_t* flag = &s_muRx.flags[muInstance].flags[channel];
-    uint32_t rsr;
     uint32_t primask;
     int      drained = 0;
 
     WC_HSE_IRQ_SAVE_DISABLE(primask);
-    rsr = WC_MU_REG_READ32(muBase + WC_MU_RSR_OFFSET);
-    if ((rsr & mask) != 0UL) {
+    if (WC_MU_RX_READY(muBase, mask)) {
         (void)WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
         WC_MU_REG_WRITE32(muBase + WC_MU_RCR_OFFSET,
                           WC_MU_REG_READ32(muBase + WC_MU_RCR_OFFSET) & ~mask);
         drained = 1;
     }
-    else if (*flag != 0) {
+    else if (s_muRx.flags[muInstance].flags[channel] != 0) {
         /* Late ISR already drained RR and masked RCR. */
         drained = 1;
     }
     if (drained) {
-        *flag = 0;
+        s_muRx.flags[muInstance].flags[channel] = 0;
     }
     WC_HSE_IRQ_RESTORE(primask);
     return drained;
@@ -642,13 +641,11 @@ static WC_INLINE void wc_HSE_MuRxPreArm(uint8_t muInstance, int8_t channel,
 static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
                                 uint32_t muBase)
 {
-    volatile uint8_t*  flag = &s_muRx.flags[muInstance].flags[channel];
-    volatile uint32_t* respSlot = &s_muRx.resp[muInstance].resp[channel];
     uint32_t response;
     uint32_t count = 0;
 
     (void)muBase;
-    while (*flag == 0) {
+    while (s_muRx.flags[muInstance].flags[channel] == 0) {
         count++;
         if (count >= WC_HSE_MU_IRQ_TIMEOUT) {
             WOLFSSL_HSE_DEBUG_PRINTF(
@@ -657,8 +654,8 @@ static uint32_t wc_HSE_MuRxWait(uint8_t muInstance, int8_t channel,
         }
         WC_HSE_YIELD();
     }
-    response = *respSlot;
-    *flag = 0;
+    response = s_muRx.resp[muInstance].resp[channel];
+    s_muRx.flags[muInstance].flags[channel] = 0;
     return response;
 }
 
@@ -690,11 +687,8 @@ static void wc_HSE_MuRxDeInit(void)
 static int wc_HSE_MuRxTryDrain(uint8_t muInstance, int8_t channel,
                                uint32_t muBase, uint32_t mask)
 {
-    uint32_t rsr;
-
     (void)muInstance;
-    rsr = WC_MU_REG_READ32(muBase + WC_MU_RSR_OFFSET);
-    if ((rsr & mask) != 0UL) {
+    if (WC_MU_RX_READY(muBase, mask)) {
         (void)WC_MU_REG_READ32(WC_MU_RR_ADDR(muBase, channel));
         return 1;
     }
