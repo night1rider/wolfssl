@@ -47,7 +47,6 @@ static int wc_S32K3_IsChildRngDevId(int devId)
 
 int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
 {
-    int ret;
     (void)ctx;
     (void)devIdArg;
 
@@ -73,12 +72,10 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
                 return WC_HW_E;
             }
 #ifdef WOLFSSL_S32K3_TRNG
-            ret = wc_S32K3_RegisterRngDevices();
-            if (ret != 0) {
-                return ret;
-            }
-#endif
+            return wc_S32K3_RegisterRngDevices();
+#else
             return 0;
+#endif
         }
         else if (infoArg->cmd.type == WC_CRYPTOCB_CMD_TYPE_UNREGISTER) {
 #ifdef WOLFSSL_S32K3_TRNG
@@ -104,33 +101,27 @@ int wc_S32_CryptoCb(int devIdArg, wc_CryptoInfo* infoArg, void* ctx)
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB RNG/SEED (%d) -> dispatcher devId=%d\r\n",
                 infoArg->algo_type, WC_DEFAULT_RNG_DEVID);
-            ret = WC_S32_CRYPTOCB_RNG(infoArg);
-            break;
+            return WC_S32_CRYPTOCB_RNG(infoArg);
 #endif
 #ifdef WC_S32_CRYPTOCB_COPY
         case WC_ALGO_TYPE_COPY:
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB COPY (algo=%d, type=%d)\r\n",
                 infoArg->copy.algo, infoArg->copy.type);
-            ret = WC_S32_CRYPTOCB_COPY(infoArg);
-            break;
+            return WC_S32_CRYPTOCB_COPY(infoArg);
 #endif
 #ifdef WC_S32_CRYPTOCB_FREE
         case WC_ALGO_TYPE_FREE:
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB FREE (algo=%d, type=%d)\r\n",
                 infoArg->free.algo, infoArg->free.type);
-            ret = WC_S32_CRYPTOCB_FREE(infoArg);
-            break;
+            return WC_S32_CRYPTOCB_FREE(infoArg);
 #endif
         default:
             WOLFSSL_S32K3_DEBUG_PRINTF(
                 "Crypto CB (%d) is not supported\r\n", infoArg->algo_type);
-            ret = WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
-            break;
+            return WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE);
     }
-
-    return ret;
 }
 
 int wc_S32K3_CryptoCb_RegisterDevice(int devId)
