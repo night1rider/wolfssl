@@ -193,29 +193,20 @@ static void wc_HSE_ProbeChannelSaturation(uint8_t muInstance)
 #define WC_HSE_PROBE_CHANNEL_SATURATION(mu, isCh)  ((void)0)
 #endif /* WOLFSSL_S32K3_DEBUG_TICKETS */
 
-void wc_HSE_AbandonChannelImpl(uint8_t muInstance, int8_t channel,
-                               volatile wc_hseSrvDescriptor_t *srvDesc,
-                               uint8_t *dmaBuf, uint32_t dmaBufOrigSize,
-                               void* heap)
+int wc_HSE_LockMuIfInit(uint8_t muInstance)
 {
-    int locked = 0;
-
-    if (muInstance >= WC_HSE_NUM_MU_INSTANCES ||
-        channel < 0 || channel >= WC_HSE_MU_NUM_CHANNELS) {
-        return;
-    }
-
     if (s_mu_mutex_init && wc_LockMutex(&s_mu_mutex[muInstance]) == 0) {
-        locked = 1;
+        return 1;
     }
-    wc_HSE_RecordAbandonedChannel(muInstance, channel, srvDesc, dmaBuf,
-                                  dmaBufOrigSize, heap);
+    return 0;
+}
+
+void wc_HSE_UnlockMu(uint8_t muInstance, int locked)
+{
     if (locked) {
         wc_UnLockMutex(&s_mu_mutex[muInstance]);
     }
     else {
-        /* Caller still holds *claim == 1; publish with a barrier so parked
-         * pointers are never dropped when the mutex is unavailable. */
         WC_HSE_MEMORY_BARRIER();
     }
     return;

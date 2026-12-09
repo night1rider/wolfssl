@@ -162,33 +162,30 @@ WC_HSE_LOCAL int wc_HSE_TryReclaimAbandoned(uint8_t muInstance, int8_t channel,
                                         wc_HSE_AbandonedSlot_t* reclaimedOut,
                                         int checkClean);
 WC_HSE_LOCAL void wc_HSE_FreeReclaimed(wc_HSE_AbandonedSlot_t* slot);
-WC_HSE_LOCAL void wc_HSE_RecordAbandonedChannel(
-    uint8_t muInstance, int8_t channel,
-    volatile wc_hseSrvDescriptor_t *srvDesc,
-    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap);
 
 #ifdef WC_HSE_SINGLE_THREADED
-/* Single-threaded build: no per-MU mutexes to init/destroy; DeInit already
- * holds wolfSSL_CryptHwMutex so lockHeld=1 skips re-locking. */
+/* Single-threaded build: no per-MU mutexes to init/lock/destroy; DeInit
+ * already holds wolfSSL_CryptHwMutex so lockHeld=1 skips re-locking. */
 #define WC_HSE_INIT_MU_MUTEXES()           0
 #define WC_HSE_DEINIT_MU_MUTEXES()         ((void)0)
+#define WC_HSE_LOCK_MU_IF_INIT(mu)         0
+#define WC_HSE_UNLOCK_MU(mu, locked)       do { (void)(mu); (void)(locked); } \
+                                           while (0)
 WC_HSE_LOCAL void wc_HSE_ReclaimAll(int lockHeld);
 #define WC_HSE_RECLAIM_ALL_ABANDONED()     wc_HSE_ReclaimAll(0)
 #define WC_HSE_DEINIT_RECLAIM_ABANDONED()  wc_HSE_ReclaimAll(1)
-#define WC_HSE_ABANDON_CHANNEL_IMPL        wc_HSE_RecordAbandonedChannel
 #else
 WC_HSE_LOCAL int  wc_HSE_InitMuMutexes(void);
 WC_HSE_LOCAL void wc_HSE_DeInitMuMutexes(void);
+WC_HSE_LOCAL int  wc_HSE_LockMuIfInit(uint8_t muInstance);
+WC_HSE_LOCAL void wc_HSE_UnlockMu(uint8_t muInstance, int locked);
 WC_HSE_LOCAL void wc_HSE_ReclaimAllAbandoned(void);
-WC_HSE_LOCAL void wc_HSE_AbandonChannelImpl(
-    uint8_t muInstance, int8_t channel,
-    volatile wc_hseSrvDescriptor_t *srvDesc,
-    uint8_t *dmaBuf, uint32_t dmaBufOrigSize, void* heap);
 #define WC_HSE_INIT_MU_MUTEXES()           wc_HSE_InitMuMutexes()
 #define WC_HSE_DEINIT_MU_MUTEXES()         wc_HSE_DeInitMuMutexes()
+#define WC_HSE_LOCK_MU_IF_INIT(mu)         wc_HSE_LockMuIfInit(mu)
+#define WC_HSE_UNLOCK_MU(mu, locked)       wc_HSE_UnlockMu((mu), (locked))
 #define WC_HSE_RECLAIM_ALL_ABANDONED()     wc_HSE_ReclaimAllAbandoned()
 #define WC_HSE_DEINIT_RECLAIM_ABANDONED()  wc_HSE_ReclaimAllAbandoned()
-#define WC_HSE_ABANDON_CHANNEL_IMPL        wc_HSE_AbandonChannelImpl
 #endif
 
 /* --- Level 2: defined in hse_rng.c (used by hse_rng_api.c) --------------- */
